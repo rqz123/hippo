@@ -1,223 +1,133 @@
-# Alfred Platform
+# Hippo Platform
 
-A unified monorepo that combines three services into a single platform accessible via one web interface:
+Hippo is a family "brain": it remembers what people tell it (threads/notes), reminds them
+at the right time, keeps the family's expenses, and links things together.
 
-- **Alfred** — WhatsApp AI assistant (gateway + bridge)
-- **OurCents** — Family expense tracker with receipt scanning
-- **Nudge** — Natural language reminder service
+People talk to Hippo through:
 
-## Architecture
+- **Telegram** — the main channel. One bot (`@alfred_qz_bot`), private chats for each family
+  member, optionally a family group.
+- **Earshot** — a local voice device (`~/projects/earshot`, same Jetson) with its own features.
+  With **Connect to Hippo** on (Earshot Settings) its Conversation mode is the conversation with Hippo:
+  Hippo answers, Earshot listens and speaks. Captions never reach Hippo.
+- **Web admin** — family/user/invite/device management and dashboards (least used).
 
 ```
-alfred-platform/
-├── bridge/           # Node.js WhatsApp Web bridge (port 3001)
-├── services/
-│   ├── gateway/      # Python FastAPI — Alfred backend + serves frontend (port 8000)
-│   ├── ourcents/     # Python FastAPI — OurCents backend (port 8001)
-│   └── nudge/        # Python FastAPI — Nudge backend (port 8002)
-├── shared/           # Shared Python auth package (JWT, password hashing)
-├── web/              # React 19 unified frontend (built into gateway)
-├── data/             # SQLite databases + uploaded files (git-ignored)
-├── config/           # Service configuration (services.yaml)
-├── docker-compose.yml
-└── .env              # All secrets and config (copy from .env.example)
+Telegram ──long poll──► Gateway :8000 ◄── Earshot (HTTP ask + WebSocket push)
+                          │  dispatch: command → intent → skill → reply
+                          ├─► OurCents :8001  expenses, receipts
+                          ├─► Thread   :8002  threads, reminders
+                          └─► Brain    :8003  weaving, trigger monitor, nudges
+Brain ──POST /api/internal/push──► Gateway ──► every channel of the user
 ```
 
-The frontend is built into the gateway Docker image. In production, visiting `http://localhost:8000` serves the full React app.
+Architecture details: [doc/Hippo_Architecture_v0.4.md](doc/Hippo_Architecture_v0.4.md).
+Everything runs locally as plain processes — there is no Docker.
 
-## Prerequisites
-
-- Docker and Docker Compose
-- (For local dev only) Node.js 22+, Python 3.11+
-
-## Quick Start
-
-### 1. Configure environment
+## Setup (once)
 
 ```bash
-cp .env.example .env
+./setup-local.sh          # Python venvs for the four services + web npm install
+cp .env.example .env      # then fill in:
+#   OPENAI_API_KEY        intent detection, reminder parsing, chat, voice transcription
+#   TELEGRAM_BOT_TOKEN    from @BotFather
+#   SECRET_KEY, ADMIN_PASSWORD and the *_API_KEY values: long random strings
 ```
 
-Edit `.env` and fill in the required values:
+The web admin needs Node 22+ to build. If `npm` is not on the PATH, `start.sh` skips the
+build; Telegram and Earshot work without it.
 
-| Variable | Required | Description |
+## Run
+
+Hippo runs as systemd user services and starts at boot, like Earshot (install once):
+
+```bash
+scripts/install-autostart.sh        # hippo.target = gateway, ourcents, thread, brain
+./status.sh    # health, memory per service, channels (Telegram bot, Earshot devices)
+./start.sh     # rebuild the web admin and restart the services
+./stop.sh      # stop them (they start again at the next boot)
+scripts/install-autostart.sh --remove
+```
+
+Services restart by themselves after a crash; logs are in `.logs/<service>.log`. Without the
+units, `start.sh` runs the services as plain background processes (with auto-reload).
+
+Memory (Jetson, 7.4 GB shared with Earshot's model): Hippo needs about 330 MB. The local OCR
+(~300 MB) and the local embedding model (~400 MB) load when used and leave memory after
+`HIPPO_MODEL_IDLE_S` seconds without use (default 600), so the peak is about 1 GB.
+
+Data lives in `data/` (SQLite files, receipts, embedded Qdrant). Delete it to start over.
+
+## First use
+
+1. Open the web admin at http://localhost:8000, log in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
+2. Settings → Family & Users → **Create your family** → you get a Telegram link `https://t.me/<bot>?start=HIPPO-XXXXXX`.
+   Open it on your phone: you are now the family admin.
+3. Invite others from Telegram: `/invite 妈妈` (or `邀请 妈妈`) → forward the link.
+4. Pair Earshot: send `/earshot` to the bot in a private chat and put the three lines it
+   returns into `~/.config/earshot/.env` on the device, then restart Earshot and pick
+   on Connect to Hippo in its Settings.
+
+Family group (optional): add the bot to a Telegram group and send `/bindfamily` there.
+Family-wide messages then go to the group. To let Hippo see all group messages (for
+Observer Mode), disable privacy mode in @BotFather (`/setprivacy` → Disable).
+
+## Talking to Hippo
+
+| | Telegram | Earshot (Conversation, Connect to Hippo) |
 |---|---|---|
-| `OPENAI_API_KEY` | Yes | OpenAI API key used by all three services |
-| `SECRET_KEY` | Yes | JWT signing secret — use a long random string |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | Yes | Alfred gateway admin login |
-| `BRIDGE_API_KEY` | Yes | Internal key between bridge and gateway |
-| `WHATSAPP_ACCESS_TOKEN` | Only for cloud WhatsApp API mode | Meta WhatsApp Cloud API token |
+| Reminder | 明天早上8点提醒我开会 | "明天早上8点提醒我开会" |
+| Note | 记一下 周二看牙医 | "记一下 wifi 密码是…" |
+| Expense | 午饭花了35 · send a receipt photo | "午饭花了35" |
+| Voice | send a voice message (answered in text) | everything is voice |
+| Reminder fires | message with ✅ / ⏰ / ✖️ buttons | also spoken while a Conversation session runs; say "知道了" / "十分钟后再提醒" |
 
-### 2. Start the platform
+A reply always goes back to the channel the question came from. The Earshot speaker is
+always the device owner (no voice identification yet).
 
-```bash
-docker-compose up --build
-```
+Bot commands: `/help /threads /find /thread get #id /invite /users /families /status
+/setrole /remove /bindfamily /earshot /cancel`.
 
-First run builds all images (takes a few minutes). Subsequent starts are faster:
+## AI: local or cloud
 
-```bash
-docker-compose up
-```
+Web admin → Settings → Channels & AI: every AI feature can run **locally** (on this machine, private —
+the default) or in the **cloud** (OpenAI):
 
-### 3. Open the app
+| feature | local |
+|---|---|
+| Understanding & answers (Telegram + Earshot) | the Qwen model Earshot has loaded — same switch as Earshot's Local/Cloud |
+| Telegram voice to text | Earshot's speech recognizer |
+| Receipt reading | OCR on this machine + rules; Earshot's Qwen only for items the rules cannot place |
+| Memory search | multilingual MiniLM (int8) inside Brain |
 
-Visit **http://localhost:8000** in your browser.
+Local work follows one pattern: rules first (reminder times, receipt totals and dates, known
+stores and items), the small model only for what rules cannot do. Hippo starts Earshot when
+it is needed; when local AI is unavailable Hippo says so ("The local AI model is not available right now") and never
+switches to the cloud by itself. Any new AI feature must offer both (register it in
+`services/gateway/app/services/ai_settings.py`). See `doc/Hippo_Architecture_v0.4.md` §5.
 
-Login with the `ADMIN_USERNAME` / `ADMIN_PASSWORD` you set in `.env`.
-
-## Stopping the platform
-
-**Stop (keep data):**
-```bash
-docker-compose down
-```
-
-**Stop and remove all containers + network (keep data):**
-```bash
-docker-compose down --remove-orphans
-```
-
-**Stop and wipe everything including data volumes:**
-```bash
-docker-compose down -v
-# WARNING: this deletes all SQLite databases and uploaded receipts
-```
-
-## Running individual services
-
-Start only specific services:
-```bash
-docker-compose up bridge gateway        # Alfred only
-docker-compose up ourcents              # OurCents only
-docker-compose up nudge                 # Nudge only
-```
-
-Restart a single service without rebuilding others:
-```bash
-docker-compose restart gateway
-```
-
-Rebuild and restart one service after a code change:
-```bash
-docker-compose up --build gateway
-```
-
-## Logs
-
-All services:
-```bash
-docker-compose logs -f
-```
-
-Single service:
-```bash
-docker-compose logs -f gateway
-docker-compose logs -f ourcents
-docker-compose logs -f nudge
-docker-compose logs -f bridge
-```
-
-## Service URLs
-
-| Service | URL | Notes |
-|---|---|---|
-| Web app | http://localhost:8000 | Main entry point |
-| Gateway API docs | http://localhost:8000/docs | Swagger UI |
-| OurCents API docs | http://localhost:8001/docs | Swagger UI |
-| Nudge API docs | http://localhost:8002/docs | Swagger UI |
-| Bridge sessions | http://localhost:3001/sessions | WhatsApp Web status |
-
-## Local development (without Docker)
-
-Each Python service has its own virtual environment under `services/<name>/.venv`.
-They are already created and populated — no setup needed on first clone, just activate and run.
-
-### Virtual environment locations
-
-| Service | venv path | Python interpreter |
-|---|---|---|
-| gateway | `services/gateway/.venv` | `services/gateway/.venv/bin/python` |
-| ourcents | `services/ourcents/.venv` | `services/ourcents/.venv/bin/python` |
-| nudge | `services/nudge/.venv` | `services/nudge/.venv/bin/python` |
-
-> **VSCode**: open each service folder and select the matching interpreter via
-> `Cmd+Shift+P → Python: Select Interpreter`.
-
-### Starting all services locally
-
-Open five terminal tabs from the repo root:
+## Tests
 
 ```bash
-# Tab 1 — bridge (Node.js)
-cd bridge && node src/server.mjs
-
-# Tab 2 — gateway  (serves frontend + Alfred API)
-source services/gateway/.venv/bin/activate
-uvicorn app.main:app --reload --port 8000 --app-dir services/gateway
-
-# Tab 3 — ourcents
-source services/ourcents/.venv/bin/activate
-uvicorn main:app --reload --port 8001 --app-dir services/ourcents
-
-# Tab 4 — nudge
-source services/nudge/.venv/bin/activate
-uvicorn main:app --reload --port 8002 --app-dir services/nudge
-
-# Tab 5 — frontend dev server (hot reload)
-cd web && npm run dev     # http://localhost:5173
+make test                                                     # unit tests of all services
+services/gateway/.venv/bin/python scripts/tg-sim/sim.py       # end-to-end Telegram simulation
+services/gateway/.venv/bin/python scripts/tg-sim/sim.py --push-only
+services/gateway/.venv/bin/python scripts/tg-sim/sim.py --ai local   # all AI on this machine (Earshot running)
 ```
 
-### Stopping local services
+`tg-sim` starts a private copy of the platform on ports 18000–18003 with a temporary data
+directory and a fake Telegram API, onboards virtual users through real invite links and
+replays `scripts/tg-sim/scenarios.yaml`. `--ai cloud` (default) needs `OPENAI_API_KEY`; `--ai local`
+needs Earshot running with its model loaded.
 
-`Ctrl+C` in each terminal tab. If a port stays occupied:
-```bash
-lsof -ti :8000 | xargs kill   # replace port as needed
-```
+## Local development
 
-### Re-creating venvs from scratch
+Each Python service has its own venv in `services/<name>/.venv`:
 
 ```bash
-# From repo root
-python3 -m venv services/gateway/.venv
-services/gateway/.venv/bin/pip install -e ./shared -e ./services/gateway
-
-python3 -m venv services/ourcents/.venv
-services/ourcents/.venv/bin/pip install -e ./shared -r ./services/ourcents/requirements.txt
-
-python3 -m venv services/nudge/.venv
-services/nudge/.venv/bin/pip install -e ./shared -r ./services/nudge/requirements.txt
+cd services/gateway && .venv/bin/uvicorn app.main:app --reload --port 8000
+cd services/ourcents && .venv/bin/uvicorn main:app --reload --port 8001
+cd services/thread   && .venv/bin/uvicorn main:app --reload --port 8002
+cd services/brain    && .venv/bin/uvicorn main:app --reload --port 8003
+cd web && npm run dev       # http://localhost:5173
 ```
-
-### Frontend
-
-```bash
-cd web
-npm install   # first time only — node_modules already present
-npm run dev   # dev server on http://localhost:5173
-```
-
-In dev mode the frontend talks directly to the backend ports (8000/8001/8002).
-In production (`docker-compose up`) everything is served through port 8000.
-
-## Data
-
-All persistent data is stored in `./data/` (mounted into containers as `/data`):
-
-```
-data/
-├── alfred.db          # Alfred conversations, connections, users
-├── ourcents.db        # OurCents families, users, receipts
-├── nudge.db           # Nudge reminders
-├── receipts/          # Uploaded receipt images
-└── temp/              # Temporary upload staging
-```
-
-Back up this directory to preserve all application data.
-
-## WhatsApp setup
-
-Alfred supports two WhatsApp modes, set via `WHATSAPP_MODE` in `.env`:
-
-- `bridge` (default) — Uses the local Node.js bridge connecting to WhatsApp Web. Scan the QR code printed in the bridge logs on first run.
-- `cloud` — Uses the Meta WhatsApp Cloud API. Requires `WHATSAPP_ACCESS_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID`.

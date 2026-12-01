@@ -1,7 +1,7 @@
 """
-ASI contract tests for Nudge /alfred/execute endpoint.
+ASI contract tests for Nudge /hippo/execute endpoint.
 
-Calls alfred_execute() directly (bypassing auth middleware).
+Calls hippo_execute() directly (bypassing auth middleware).
 Mocks parse_reminder (async LLM call) and SQLAlchemy engine.
 No network, no Docker required.
 """
@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import pytest
-from routers.nudge import AlfredExecuteRequest, alfred_execute
+from routers.thread import HippoExecuteRequest, hippo_execute
 
 
 # ─────────────────────────────────────────────────────
@@ -21,10 +21,9 @@ from routers.nudge import AlfredExecuteRequest, alfred_execute
 # ─────────────────────────────────────────────────────
 
 def _req(intent, entities=None):
-    return AlfredExecuteRequest(
+    return HippoExecuteRequest(
         request_id="test-req",
         user_id="user1",
-        whatsapp_id="+8613800000000",
         intent=intent,
         entities=entities or {},
         timestamp="2026-04-13T08:00:00Z",
@@ -49,9 +48,9 @@ class TestListReminders:
     async def test_no_reminders_returns_empty_message(self):
         req = _req("list_reminders")
         mock_conn = _make_conn([])
-        with patch("routers.nudge.engine") as mock_engine:
+        with patch("routers.thread.engine") as mock_engine:
             mock_engine.connect.return_value = mock_conn
-            resp = await alfred_execute(req)
+            resp = await hippo_execute(req)
         assert resp.status == "success"
         assert "no pending" in resp.message.lower()
         assert "Add reminder" in resp.quick_replies
@@ -64,9 +63,9 @@ class TestListReminders:
             {"id": "2", "title": "Buy groceries", "nextFireAt": "2026-04-15T03:30:00", "fireAt": None, "status": "active"},
         ]
         mock_conn = _make_conn(rows)
-        with patch("routers.nudge.engine") as mock_engine:
+        with patch("routers.thread.engine") as mock_engine:
             mock_engine.connect.return_value = mock_conn
-            resp = await alfred_execute(req)
+            resp = await hippo_execute(req)
         assert resp.status == "success"
         assert "Call doctor" in resp.message
         assert "Buy groceries" in resp.message
@@ -80,7 +79,7 @@ class TestAddReminder:
     @pytest.mark.asyncio
     async def test_without_title_returns_insufficient_data(self):
         req = _req("add_reminder")
-        resp = await alfred_execute(req)
+        resp = await hippo_execute(req)
         assert resp.status == "error"
         assert resp.error_code == "INSUFFICIENT_DATA"
 
@@ -105,10 +104,10 @@ class TestAddReminder:
         mock_conn.__enter__ = MagicMock(return_value=mock_conn)
         mock_conn.__exit__ = MagicMock(return_value=False)
 
-        with patch("routers.nudge.parse_reminder", new=AsyncMock(return_value=mock_parse_result)), \
-             patch("routers.nudge.engine") as mock_engine:
+        with patch("routers.thread.parse_reminder", new=AsyncMock(return_value=mock_parse_result)), \
+             patch("routers.thread.engine") as mock_engine:
             mock_engine.connect.return_value = mock_conn
-            resp = await alfred_execute(req)
+            resp = await hippo_execute(req)
 
         assert resp.status == "success"
         assert "Reminder set" in resp.message
@@ -122,10 +121,10 @@ class TestAddReminder:
         mock_conn.__enter__ = MagicMock(return_value=mock_conn)
         mock_conn.__exit__ = MagicMock(return_value=False)
 
-        with patch("routers.nudge.parse_reminder", new=AsyncMock(side_effect=Exception("LLM unavailable"))), \
-             patch("routers.nudge.engine") as mock_engine:
+        with patch("routers.thread.parse_reminder", new=AsyncMock(side_effect=Exception("LLM unavailable"))), \
+             patch("routers.thread.engine") as mock_engine:
             mock_engine.connect.return_value = mock_conn
-            resp = await alfred_execute(req)
+            resp = await hippo_execute(req)
 
         assert resp.status == "success"
         assert "water plants" in resp.message.lower() or "Reminder set" in resp.message

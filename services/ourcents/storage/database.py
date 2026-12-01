@@ -236,13 +236,22 @@ class Database:
                 )
             """)
 
-            # Phone mappings table — links WhatsApp phone numbers to OurCents families
+            # Hippo identity links — Hippo user/family ids → OurCents ids
             cursor.execute("""
-                CREATE TABLE IF NOT EXISTS phone_mappings (
-                    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-                    phone     TEXT UNIQUE NOT NULL,
-                    user_id   INTEGER NOT NULL,
-                    family_id INTEGER NOT NULL,
+                CREATE TABLE IF NOT EXISTS hippo_families (
+                    hippo_family_id TEXT PRIMARY KEY,
+                    family_id        INTEGER NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (family_id) REFERENCES families(id)
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS hippo_links (
+                    hippo_user_id   TEXT PRIMARY KEY,
+                    hippo_family_id TEXT,
+                    user_id          INTEGER NOT NULL,
+                    family_id        INTEGER NOT NULL,
+                    display_name     TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (user_id) REFERENCES users(id),
                     FOREIGN KEY (family_id) REFERENCES families(id)

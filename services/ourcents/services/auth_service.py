@@ -249,7 +249,10 @@ class AuthService:
     
     def _verify_password(self, password: str, password_hash: str) -> bool:
         """Verify password against hash."""
-        return bcrypt.checkpw(
-            password.encode('utf-8'),
-            password_hash.encode('utf-8')
-        )
+        try:
+            return bcrypt.checkpw(
+                password.encode('utf-8'),
+                password_hash.encode('utf-8')
+            )
+        except ValueError:
+            return False  # Hippo-managed accounts have no password

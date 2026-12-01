@@ -3,7 +3,7 @@ Trigger Monitor — Brain worker #6.
 
 Responsibilities:
   - on_startup_misfire_check(): Patch A — scan for past-due triggers missed during downtime
-  - run_trigger_monitor(): every 60s — fire due triggers with Weaving context (Patch D: atomic CAS)
+  - run_trigger_monitor(): every 15s — fire due triggers with Weaving context (Patch D: atomic CAS)
   - scan_awaiting_timeouts(): every 60s — expire awaiting threads past their ack_timeout_at
 """
 
@@ -30,7 +30,7 @@ _MISFIRE_FIRE_MAX = timedelta(minutes=15)
 # ---------------------------------------------------------------------------
 
 def _thread_headers() -> dict:
-    return {"X-Alfred-API-Key": get_settings().thread_api_key}
+    return {"X-Hippo-API-Key": get_settings().thread_api_key}
 
 
 def _get_triggers(endpoint: str, **params) -> list[dict]:
@@ -66,19 +66,37 @@ def _cas_status(thread_id: str, expected: str, new_status: str, **extra) -> bool
         return False
 
 
-def _push(user_phone: str, message: str) -> bool:
-    """Send a nudge to the user via Gateway internal push."""
+def _reminder_actions(thread: dict) -> list[dict]:
+    """Buttons attached to a fired reminder (Telegram inline keyboard / Earshot voice ack)."""
+    sid = thread.get("short_id")
+    if sid is None:
+        return []
+    return [
+        {"label": "✅ Done", "intent": "acknowledge_reminder", "entities": {"short_id": sid}},
+        {"label": "⏰ In 10 min", "intent": "snooze_thread", "entities": {"short_id": sid, "delay_minutes": 10}},
+        {"label": "✖️ Dismiss", "intent": "dismiss_thread", "entities": {"short_id": sid}},
+    ]
+
+
+def _push(user_id: str, message: str, actions: list[dict] | None = None, kind: str = "nudge") -> bool:
+    """Send a nudge to the user via Gateway internal push (fan-out to all their channels)."""
     settings = get_settings()
     try:
         r = httpx.post(
             f"{settings.gateway_url}/api/internal/push",
-            json={"user_phone": user_phone, "message": message, "source_service": "brain"},
-            headers={"X-Alfred-API-Key": settings.alfred_internal_key},
+            json={
+                "user_id": user_id,
+                "message": message,
+                "source_service": "brain",
+                "kind": kind,
+                "actions": actions or [],
+            },
+            headers={"X-Hippo-API-Key": settings.hippo_internal_key},
             timeout=10.0,
         )
         return r.status_code == 204
     except Exception as exc:
-        logger.warning("Push failed for %s: %s", user_phone, exc)
+        logger.warning("Push failed for %s: %s", user_id, exc)
         return False
 
 
@@ -152,7 +170,7 @@ def on_startup_misfire_check() -> None:
     for thread, fire_at in past_due:
         thread_id = thread["thread_id"]
         trigger = thread.get("trigger", {})
-        user_phone = thread.get("trigger_source")
+        user_id = thread.get("trigger_source")
         delay = now - fire_at
 
         if delay <= _MISFIRE_FIRE_MAX:
@@ -160,9 +178,9 @@ def on_startup_misfire_check() -> None:
             logger.info("Misfire: thread %s delayed %s, will re-fire", thread_id, delay)
         elif delay <= _MISFIRE_INQUIRY_MAX:
             # Moderate delay: ask the user
-            if user_phone:
+            if user_id:
                 content = thread.get("content", "")[:60]
-                _push(user_phone, f'Earlier reminder: "{content}". Still relevant?')
+                _push(user_id, f'Earlier reminder: "{content}". Still relevant?')
             _cas_status(thread_id, "pending", "expired")
         else:
             # Long delay: mark expired and reschedule recurring
@@ -173,8 +191,22 @@ def on_startup_misfire_check() -> None:
 # Main monitor loop
 # ---------------------------------------------------------------------------
 
+def _is_due(trigger: dict, now: datetime) -> bool:
+    """True when the trigger's fire_at is not in the future (no fire_at: due)."""
+    fire_at_str = (trigger or {}).get("fire_at")
+    if not fire_at_str:
+        return True
+    try:
+        fire_at = datetime.fromisoformat(fire_at_str.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if fire_at.tzinfo is None:
+        fire_at = fire_at.replace(tzinfo=timezone.utc)
+    return fire_at <= now
+
+
 def run_trigger_monitor() -> None:
-    """Scan for threads due to fire and send contextual nudges (runs every 60s)."""
+    """Scan for threads due to fire and send contextual nudges (runs every 15s)."""
     candidates = _get_triggers("pending", lookahead_minutes=5)
     if not candidates:
         return
@@ -185,10 +217,12 @@ def run_trigger_monitor() -> None:
     for thread in candidates:
         thread_id = thread["thread_id"]
         trigger = thread.get("trigger", {})
-        user_phone = thread.get("trigger_source")
+        if not _is_due(trigger, now):
+            continue  # fetched with a lookahead; fire only once fire_at has passed
+        user_id = thread.get("trigger_source")
         family_id = thread.get("family_id")
 
-        if not user_phone:
+        if not user_id:
             continue
 
         # Patch D: atomic CAS — claim the thread before anyone else
@@ -201,17 +235,17 @@ def run_trigger_monitor() -> None:
             message = _build_message(thread, ctx)
 
             verdict = arbitrate(
-                family_id=family_id or user_phone,
-                user_id=user_phone,
+                family_id=family_id or user_id,
+                user_id=user_id,
                 level=_NUDGE_LEVEL,
             )
 
             if verdict == "APPROVED":
-                success = _push(user_phone, message)
+                success = _push(user_id, message, _reminder_actions(thread), kind="reminder")
                 if success:
                     timeout_at = (now + timedelta(hours=2)).isoformat()
                     _cas_status(thread_id, "firing", "awaiting", ack_timeout_at=timeout_at)
-                    logger.info("Fired nudge: thread %s → %s", thread_id, user_phone)
+                    logger.info("Fired nudge: thread %s → %s", thread_id, user_id)
                 else:
                     _cas_status(thread_id, "firing", "pending")
             else:
@@ -315,7 +349,7 @@ def update_geofence_heartbeat() -> None:
         httpx.post(
             f"{settings.gateway_url}/api/internal/location_heartbeat",
             json={"interval_seconds": interval_secs, "active_geofences": len(geofence_threads)},
-            headers={"X-Alfred-API-Key": settings.alfred_internal_key},
+            headers={"X-Hippo-API-Key": settings.hippo_internal_key},
             timeout=5.0,
         )
         logger.debug("Sent geofence heartbeat config: %ds for %d fences", interval_secs, len(geofence_threads))

@@ -1,384 +1,360 @@
 """
-Alfred account system REST API.
+Hippo account administration REST API (web admin, JWT login).
 
-Auth: Admin endpoints require X-Alfred-Phone header matching an alfred_users
-admin record.  The resolve endpoint is open (internal network only).
-Bootstrap is open and idempotent-guarded (rejects after first use).
+The very first family + admin is created with POST /api/hippo/bootstrap, which returns
+a Telegram invite link; the person who opens it becomes the admin.
 """
 
-import json
 import logging
 import os
-import sqlite3
-from datetime import datetime, timezone
-from pathlib import Path
+from typing import Optional
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel
 from sqlmodel import Session
 
-logger = logging.getLogger("alfred.account_routes")
-
 import app.repositories.account_repository as repo
+from app.core.config import get_settings
 from app.db.session import get_session
-from app.models.account import AlfredUser
+from app.models.account import HippoUser, InviteToken
 from app.schemas.account import (
+    BindingOut,
     BootstrapRequest,
-    BootstrapResponse,
+    DeviceCreate,
+    DeviceOut,
+    DevicePaired,
+    DeviceUpdate,
     FamilyCreate,
     FamilyDetailOut,
     FamilyOut,
     FamilyUpdate,
-    ResolveResponse,
-    UserCreate,
+    InviteCreate,
+    InviteOut,
+    OverviewOut,
     UserOut,
     UserUpdate,
 )
+from app.services import delivery_service
+from app.services.account_bot_service import bot_username, create_invite, invite_link
+from app.services.auth_service import get_current_admin
 
-alfred_router = APIRouter(prefix="/api/alfred", tags=["alfred"])
+logger = logging.getLogger("hippo.account_routes")
+
+hippo_router = APIRouter(prefix="/api/hippo", tags=["hippo"], dependencies=[Depends(get_current_admin)])
 
 
-# ── Auth dependency ────────────────────────────────────────────────────────────
+def _err(code: int, key: str, message: str) -> HTTPException:
+    return HTTPException(status_code=code, detail={"code": key, "message": message})
 
-def require_admin(
-    x_alfred_phone: str = Header(),
-    session: Session = Depends(get_session),
-) -> AlfredUser:
-    user = repo.get_user_by_phone(session, x_alfred_phone)
-    if not user or user.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "PERMISSION_DENIED", "message": "Admin access required"},
-        )
+
+def _user_out(session: Session, u: HippoUser) -> UserOut:
+    out = UserOut.model_validate(u)
+    out.bindings = [BindingOut.model_validate(b) for b in repo.list_bindings(session, u.id)]
+    return out
+
+
+def _invite_out(t: InviteToken) -> InviteOut:
+    return InviteOut(
+        token_id=t.token_id, family_id=t.family_id, invitee_name=t.invitee_name, role=t.role,
+        status=t.status, link=invite_link(t.token_id), created_at=t.created_at,
+        expires_at=t.expires_at, used_by_user_id=t.used_by_user_id,
+    )
+
+
+def _user_or_404(session: Session, user_id: str) -> HippoUser:
+    user = repo.get_user_by_id(session, user_id)
+    if not user:
+        raise _err(404, "USER_NOT_FOUND", f"No user {user_id}")
     return user
 
 
-# ── Bootstrap ──────────────────────────────────────────────────────────────────
+def _family_or_404(session: Session, family_id: str):
+    family = repo.get_family_by_id(session, family_id)
+    if not family:
+        raise _err(404, "FAMILY_NOT_FOUND", f"Family {family_id} not found")
+    return family
 
-@alfred_router.post("/bootstrap", response_model=BootstrapResponse)
+
+# ── Overview / bootstrap ───────────────────────────────────────────────────────
+
+@hippo_router.get("/overview", response_model=OverviewOut)
+def overview(session: Session = Depends(get_session)):
+    status_ = delivery_service.channel_status()
+    return OverviewOut(
+        initialized=repo.has_any_user(session),
+        bot_username=bot_username(),
+        channels=status_,
+        families=[FamilyOut.model_validate(f) for f in repo.list_families(session)],
+        users=[_user_out(session, u) for u in repo.list_users(session)],
+    )
+
+
+@hippo_router.post("/bootstrap", response_model=InviteOut)
 def bootstrap(body: BootstrapRequest, session: Session = Depends(get_session)):
+    """Create the first family and an admin invite link (only while nobody has joined)."""
     if repo.has_any_user(session):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "code": "BOOTSTRAP_ALREADY_DONE",
-                "message": "System already initialized",
-            },
-        )
-    try:
-        user, family = repo.bootstrap(
-            session, body.family_name, body.admin_phone, body.admin_display_name
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"code": "PHONE_INVALID", "message": str(exc)},
-        )
-    return BootstrapResponse(
-        success=True,
-        user_id=user.id,
-        family_id=family.id,
-        message=f"Bootstrap complete. Admin created: {user.phone}",
-    )
-
-
-# ── Resolve (internal) ─────────────────────────────────────────────────────────
-
-@alfred_router.get("/resolve", response_model=ResolveResponse)
-def resolve(phone: str, session: Session = Depends(get_session)):
-    user = repo.get_user_by_phone(session, phone)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "code": "USER_NOT_FOUND",
-                "message": f"No user found with phone {phone}",
-            },
-        )
-    return ResolveResponse(
-        user_id=user.id,
-        phone=user.phone,
-        display_name=user.display_name,
-        role=user.role,
-        family_id=user.family_id,
-    )
+        raise _err(409, "BOOTSTRAP_ALREADY_DONE", "Hippo already has users; invite people from the admin panel")
+    family = next(iter(repo.list_families(session)), None) or repo.create_family(session, body.family_name.strip())
+    if family.name != body.family_name.strip():
+        family = repo.update_family(session, family, name=body.family_name.strip())
+    for t in repo.list_invite_tokens(session, family.id):
+        if t.status == "pending" and t.role == "admin":
+            t.status = "expired"  # only one live admin link at a time
+            session.add(t)
+    session.commit()
+    token_id, _ = create_invite(session, family.id, "system", body.admin_name.strip(), role="admin")
+    return _invite_out(repo.get_invite_token(session, token_id))
 
 
 # ── Users ──────────────────────────────────────────────────────────────────────
 
-@alfred_router.get("/users", response_model=list[UserOut])
-def list_users(
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
-    return repo.list_users(session)
+@hippo_router.get("/users", response_model=list[UserOut])
+def list_users(session: Session = Depends(get_session)):
+    return [_user_out(session, u) for u in repo.list_users(session)]
 
 
-@alfred_router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
-def create_user(
-    body: UserCreate,
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
-    if repo.get_user_by_phone(session, body.phone):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"code": "USER_ALREADY_EXISTS", "message": "Phone already registered"},
-        )
-    if body.family_id and not repo.get_family_by_id(session, body.family_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "FAMILY_NOT_FOUND", "message": f"Family {body.family_id} not found"},
-        )
-    try:
-        return repo.create_user(session, body.phone, body.display_name, body.family_id)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"code": "PHONE_INVALID", "message": str(exc)},
-        )
+@hippo_router.get("/users/{user_id}", response_model=UserOut)
+def get_user(user_id: str, session: Session = Depends(get_session)):
+    return _user_out(session, _user_or_404(session, user_id))
 
 
-@alfred_router.get("/users/{phone}", response_model=UserOut)
-def get_user(
-    phone: str,
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
-    user = repo.get_user_by_phone(session, phone)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "USER_NOT_FOUND", "message": f"No user found with phone {phone}"},
-        )
-    return user
-
-
-@alfred_router.patch("/users/{phone}", response_model=UserOut)
-def update_user(
-    phone: str,
-    body: UserUpdate,
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
-    user = repo.get_user_by_phone(session, phone)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "USER_NOT_FOUND", "message": f"No user found with phone {phone}"},
-        )
-
+@hippo_router.patch("/users/{user_id}", response_model=UserOut)
+def update_user(user_id: str, body: UserUpdate, session: Session = Depends(get_session)):
+    user = _user_or_404(session, user_id)
     updates = {k: v for k, v in body.model_dump().items() if k in body.model_fields_set}
-
     if "role" in updates:
-        new_role = updates["role"]
-        if new_role not in ("user", "admin"):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail={"code": "PHONE_INVALID", "message": "Role must be 'user' or 'admin'"},
-            )
-        if user.role == "admin" and new_role == "user":
-            if admin.id == user.id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail={"code": "SELF_DEMOTE_FORBIDDEN", "message": "Cannot demote yourself"},
-                )
-            if repo.count_admins(session) <= 1:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail={
-                        "code": "LAST_ADMIN_PROTECTED",
-                        "message": "Cannot demote the last admin",
-                    },
-                )
-
-    if "family_id" in updates and updates["family_id"] is not None:
-        if not repo.get_family_by_id(session, updates["family_id"]):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail={
-                    "code": "FAMILY_NOT_FOUND",
-                    "message": f"Family {updates['family_id']} not found",
-                },
-            )
-
-    return repo.update_user(session, user, **updates)
+        if updates["role"] not in ("user", "admin"):
+            raise _err(422, "ROLE_INVALID", "Role must be 'user' or 'admin'")
+        if user.role == "admin" and updates["role"] == "user" and repo.count_admins(session) <= 1:
+            raise _err(403, "LAST_ADMIN_PROTECTED", "Cannot demote the last admin")
+    if updates.get("family_id") is not None:
+        _family_or_404(session, updates["family_id"])
+    return _user_out(session, repo.update_user(session, user, **updates))
 
 
-@alfred_router.delete("/users/{phone}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_user(
-    phone: str,
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
-    user = repo.get_user_by_phone(session, phone)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "USER_NOT_FOUND", "message": f"No user found with phone {phone}"},
-        )
-    if admin.id == user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "SELF_DELETE_FORBIDDEN", "message": "Cannot delete yourself"},
-        )
+@hippo_router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(user_id: str, session: Session = Depends(get_session)):
+    user = _user_or_404(session, user_id)
     if user.role == "admin" and repo.count_admins(session) <= 1:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={"code": "LAST_ADMIN_PROTECTED", "message": "Cannot delete the last admin"},
-        )
+        raise _err(403, "LAST_ADMIN_PROTECTED", "Cannot delete the last admin")
     repo.delete_user(session, user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ── Families ───────────────────────────────────────────────────────────────────
 
-@alfred_router.get("/families", response_model=list[FamilyOut])
-def list_families(
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
+@hippo_router.get("/families", response_model=list[FamilyOut])
+def list_families(session: Session = Depends(get_session)):
     return repo.list_families(session)
 
 
-@alfred_router.post("/families", response_model=FamilyOut, status_code=status.HTTP_201_CREATED)
-def create_family(
-    body: FamilyCreate,
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
-    return repo.create_family(session, body.name, created_by=admin.id)
+@hippo_router.post("/families", response_model=FamilyOut, status_code=status.HTTP_201_CREATED)
+def create_family(body: FamilyCreate, session: Session = Depends(get_session)):
+    return repo.create_family(session, body.name)
 
 
-@alfred_router.get("/families/{family_id}", response_model=FamilyDetailOut)
-def get_family(
-    family_id: str,
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
-    family = repo.get_family_by_id(session, family_id)
-    if not family:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "FAMILY_NOT_FOUND", "message": f"Family {family_id} not found"},
-        )
-    members = repo.get_family_members(session, family_id)
+@hippo_router.get("/families/{family_id}", response_model=FamilyDetailOut)
+def get_family(family_id: str, session: Session = Depends(get_session)):
+    family = _family_or_404(session, family_id)
+    group = repo.get_family_group(session, family_id)
     return FamilyDetailOut(
-        id=family.id,
-        name=family.name,
-        created_by=family.created_by,
-        created_at=family.created_at,
-        updated_at=family.updated_at,
-        members=[UserOut.model_validate(m) for m in members],
+        **FamilyOut.model_validate(family).model_dump(),
+        members=[_user_out(session, m) for m in repo.get_family_members(session, family_id)],
+        telegram_group=(group.title or group.chat_id) if group else None,
     )
 
 
-@alfred_router.patch("/families/{family_id}", response_model=FamilyOut)
-def update_family(
-    family_id: str,
-    body: FamilyUpdate,
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
-    family = repo.get_family_by_id(session, family_id)
-    if not family:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "FAMILY_NOT_FOUND", "message": f"Family {family_id} not found"},
-        )
-    return repo.update_family(session, family, name=body.name)
+@hippo_router.patch("/families/{family_id}", response_model=FamilyOut)
+def update_family(family_id: str, body: FamilyUpdate, session: Session = Depends(get_session)):
+    return repo.update_family(session, _family_or_404(session, family_id), name=body.name)
 
 
-@alfred_router.delete("/families/{family_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_family(
-    family_id: str,
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-):
-    family = repo.get_family_by_id(session, family_id)
-    if not family:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"code": "FAMILY_NOT_FOUND", "message": f"Family {family_id} not found"},
-        )
-    repo.delete_family(session, family)
+@hippo_router.delete("/families/{family_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_family(family_id: str, session: Session = Depends(get_session)):
+    repo.delete_family(session, _family_or_404(session, family_id))
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def _backup_wa_connection() -> None:
-    """Metadata-only snapshot of whatsappconnection rows to data/backups/ before any clear.
-    Does NOT copy .wwebjs_auth — for a full backup including auth profiles use
-    scripts/backup-gateway-connection.sh instead."""
+# ── Invites ────────────────────────────────────────────────────────────────────
+
+@hippo_router.get("/invites", response_model=list[InviteOut])
+def list_invites(family_id: Optional[str] = None, session: Session = Depends(get_session)):
+    return [_invite_out(t) for t in repo.list_invite_tokens(session, family_id)]
+
+
+@hippo_router.post("/invites", response_model=InviteOut, status_code=status.HTTP_201_CREATED)
+def create_invite_endpoint(body: InviteCreate, session: Session = Depends(get_session)):
+    _family_or_404(session, body.family_id)
+    if body.role not in ("user", "admin"):
+        raise _err(422, "ROLE_INVALID", "Role must be 'user' or 'admin'")
+    token_id, _ = create_invite(session, body.family_id, "system", body.invitee_name.strip(), role=body.role)
+    return _invite_out(repo.get_invite_token(session, token_id))
+
+
+@hippo_router.delete("/invites/{token_id}", status_code=status.HTTP_204_NO_CONTENT)
+def revoke_invite(token_id: str, session: Session = Depends(get_session)):
+    token = repo.get_invite_token(session, token_id)
+    if token is None:
+        raise _err(404, "INVITE_NOT_FOUND", "No such invite")
+    if token.status == "pending":
+        token.status = "expired"
+        session.add(token)
+        session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ── Earshot devices ────────────────────────────────────────────────────────────
+
+def _device_out(session: Session, dev) -> DeviceOut:
+    ch = delivery_service.get_channel("earshot")
+    user = repo.get_user_by_id(session, dev.user_id)
+    return DeviceOut(
+        device_id=dev.device_id, user_id=dev.user_id, user_name=user.display_name if user else None,
+        label=dev.label, speak_pushes=dev.speak_pushes,
+        online=bool(ch and ch.is_online(dev.device_id)), last_seen=dev.last_seen,
+    )
+
+
+@hippo_router.get("/earshot/devices", response_model=list[DeviceOut])
+def list_devices(session: Session = Depends(get_session)):
+    return [_device_out(session, d) for d in repo.list_devices(session)]
+
+
+@hippo_router.post("/earshot/devices", response_model=DevicePaired, status_code=status.HTTP_201_CREATED)
+def pair_device(body: DeviceCreate, session: Session = Depends(get_session)):
+    """Create (or re-key) a device. The key is shown once."""
+    _user_or_404(session, body.user_id)
+    device_id = "".join(c for c in body.device_id if c.isalnum() or c in "_.-")
+    if not device_id:
+        raise _err(422, "DEVICE_ID_INVALID", "device_id may contain letters, digits, _ . -")
+    dev, key = repo.pair_device(session, device_id, body.user_id, label=body.label)
+    url = os.environ.get("HIPPO_PUBLIC_URL", "http://127.0.0.1:8000")
+    return DevicePaired(
+        **_device_out(session, dev).model_dump(), api_key=key,
+        env=f"HIPPO_URL={url}\nHIPPO_DEVICE_ID={dev.device_id}\nHIPPO_DEVICE_KEY={key}\n"
+            + (f"HIPPO_LLM_KEY={get_settings().earshot_llm_key}\n" if get_settings().earshot_llm_key else ""),
+    )
+
+
+@hippo_router.patch("/earshot/devices/{device_id}", response_model=DeviceOut)
+def update_device(device_id: str, body: DeviceUpdate, session: Session = Depends(get_session)):
+    dev = repo.get_device(session, device_id)
+    if dev is None:
+        raise _err(404, "DEVICE_NOT_FOUND", "No such device")
+    if body.user_id is not None:
+        _user_or_404(session, body.user_id)
+        dev.user_id = body.user_id
+        repo.bind_channel(session, body.user_id, "earshot", device_id, chat_id=device_id)
+    if body.speak_pushes is not None:
+        dev.speak_pushes = body.speak_pushes
+    if body.label is not None:
+        dev.label = body.label
+    session.add(dev)
+    session.commit()
+    session.refresh(dev)
+    return _device_out(session, dev)
+
+
+@hippo_router.delete("/earshot/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_device(device_id: str, session: Session = Depends(get_session)):
+    if not repo.delete_device(session, device_id):
+        raise _err(404, "DEVICE_NOT_FOUND", "No such device")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ── OurCents web access ────────────────────────────────────────────────────────
+
+@hippo_router.post("/ourcents-token")
+def ourcents_token(family_id: Optional[str] = None, session: Session = Depends(get_session)):
+    """Get an OurCents JWT scoped to an Hippo family (the web OurCents pages use it)."""
+    from app.services.dispatch_service import get_registry
+    family = _family_or_404(session, family_id) if family_id else next(iter(repo.list_families(session)), None)
+    if family is None:
+        raise _err(409, "NO_FAMILY", "Create a family first")
+    svc = get_registry().find_service("add_expense")
+    if svc is None:
+        raise _err(503, "OURCENTS_UNAVAILABLE", "OurCents is not configured")
     try:
-        db_url = os.environ.get("DATABASE_URL", "")
-        db_path = db_url.replace("sqlite:///", "")
-        if not db_path or not Path(db_path).exists():
-            return
-        repo_root = Path(db_path).parent.parent
-        backup_dir = repo_root / "data" / "backups" / f"gateway-connection-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(db_path)
-        db.row_factory = sqlite3.Row
-        rows = [dict(r) for r in db.execute("SELECT * FROM whatsappconnection")]
-        (backup_dir / "connection.json").write_text(json.dumps(rows, indent=2, default=str))
-        logger.info("WA connection backup saved: %s (%d row(s))", backup_dir, len(rows))
+        r = httpx.post(f"{svc['url']}/hippo/web-token", json={"hippo_family_id": family.id},
+                       headers={"X-Hippo-API-Key": svc["api_key"]}, timeout=10.0)
+        r.raise_for_status()
     except Exception as exc:
-        logger.warning("WA connection backup failed (non-fatal): %s", exc)
+        raise _err(502, "OURCENTS_UNAVAILABLE", f"OurCents error: {exc}")
+    return {**r.json(), "family_name": family.name}
 
 
 # ── Danger zone ────────────────────────────────────────────────────────────────
 
-@alfred_router.delete("/admin/clear-all-data", status_code=status.HTTP_204_NO_CONTENT)
-def clear_all_data(
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-) -> Response:
-    """Clear all chat conversations, receipts, and threads. Preserves all user/family/admin records."""
+@hippo_router.delete("/admin/clear-all-data", status_code=status.HTTP_204_NO_CONTENT)
+def clear_all_data(session: Session = Depends(get_session)) -> Response:
+    """Clear conversations, receipts and threads. Users, families and devices are kept."""
     from app.repositories.chat_repository import delete_all_conversations
-    from app.services.service_registry import ServiceRegistry
+    from app.services.dispatch_service import get_registry
 
-    # 0. Auto-backup WA connection metadata before clearing (never clears connections, but
-    #    snapshot protects against accidental DB reset / migration wipe).
-    _backup_wa_connection()
-
-    # 1. Clear gateway chat
     delete_all_conversations(session)
-
-    # 2. Clear OurCents receipts and income entries
-    # 3. Clear nudge threads
-    registry = ServiceRegistry()
     failures: list[str] = []
-    _clear_service(registry, intent="add_expense", path="/alfred/admin/clear", failures=failures)
-    _clear_service(registry, intent="add_reminder", path="/alfred/admin/clear", failures=failures)
+    for intent in ("add_expense", "add_reminder"):
+        svc = get_registry().find_service(intent)
+        if not svc:
+            continue
+        url = svc["url"].rstrip("/") + "/hippo/admin/clear"
+        try:
+            r = httpx.delete(url, headers={"X-Hippo-API-Key": svc["api_key"]}, timeout=10.0)
+            if r.status_code not in (200, 204):
+                failures.append(f"{url} returned {r.status_code}")
+        except Exception as exc:
+            failures.append(f"{url} unreachable: {exc}")
     if failures:
         raise HTTPException(status_code=500, detail=f"Partial clear failure: {'; '.join(failures)}")
-
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@alfred_router.delete("/admin/clear-logs", status_code=status.HTTP_204_NO_CONTENT)
-def clear_logs(
-    admin: AlfredUser = Depends(require_admin),
-    session: Session = Depends(get_session),
-) -> Response:
-    """Clear all chat conversations and messages only. Preserves receipts, threads, and user records."""
+@hippo_router.delete("/admin/clear-logs", status_code=status.HTTP_204_NO_CONTENT)
+def clear_logs(session: Session = Depends(get_session)) -> Response:
+    """Clear chat conversations and messages only."""
     from app.repositories.chat_repository import delete_all_conversations
     delete_all_conversations(session)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-def _clear_service(registry, intent: str, path: str, failures: list[str] | None = None) -> None:
-    svc = registry.find_service(intent)
-    if not svc:
-        return
-    url = svc["url"].rstrip("/") + path
+# ── AI settings (local / cloud per feature) ───────────────────────────────────
+
+class AISettingUpdate(BaseModel):
+    feature: str
+    mode: str
+
+
+def _ai_overview(session: Session) -> dict:
+    from app.services import ai_settings, earshot_launcher
+    health = earshot_launcher.health() if get_settings().earshot_llm_key else None
+    features = []
+    for key, f in ai_settings.FEATURES.items():
+        mode, at = ai_settings.get(session, key)
+        features.append({
+            "feature": key, "label": f["label"], "mode": mode, "changed_at": at or None,
+            "local_available": f["local"], "cloud_available": f["cloud"],
+            "local_note": f.get("local_note"), "cloud_note": f.get("cloud_note"),
+            "synced_with": f.get("synced"),
+        })
+    ch = delivery_service.get_channel("earshot")
+    devices = ch.status().get("devices", {}) if ch else {}
+    return {"features": features,
+            "local_model": {"reachable": health is not None, "ready": bool(health and health.get("llm_ready")),
+                            "model": (health or {}).get("model"), "configured": bool(get_settings().earshot_llm_key)},
+            "earshot_devices": devices}
+
+
+@hippo_router.get("/ai-settings")
+def get_ai_settings(session: Session = Depends(get_session)):
+    return _ai_overview(session)
+
+
+@hippo_router.put("/ai-settings")
+def put_ai_settings(body: AISettingUpdate, session: Session = Depends(get_session)):
+    from app.services import ai_settings
     try:
-        r = httpx.delete(url, headers={"X-Alfred-Api-Key": svc["api_key"]}, timeout=10.0)
-        if r.status_code not in (200, 204):
-            msg = f"{url} returned {r.status_code}"
-            logger.warning("clear_all_data: %s", msg)
-            if failures is not None:
-                failures.append(msg)
-    except Exception as exc:
-        msg = f"{url} unreachable: {exc}"
-        logger.warning("clear_all_data: %s", msg)
-        if failures is not None:
-            failures.append(msg)
+        ai_settings.set_mode(session, body.feature, body.mode)
+    except (KeyError, ValueError) as exc:
+        raise _err(400, "AI_SETTING_INVALID", str(exc))
+    return _ai_overview(session)

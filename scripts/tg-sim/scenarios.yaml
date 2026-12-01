@@ -1,0 +1,782 @@
+# ──────────────────────────────────────────────────────────────────
+# wa-sim scenario definitions
+#
+# Each scenario has:
+#   name:        unique identifier
+#   group:       phone group that owns this scenario (finance/reminders/threads/chat/errors)
+#   weight:      relative pick probability within the group (default 1)
+#   description: human-readable summary
+#   steps:       ordered list of send/check steps
+#
+# Each step has:
+#   phone:           the virtual phone number sending the message
+#   send:            message text
+#   expect_contains: (optional) substring that must appear in Hippo's reply
+#   expect_none:     (optional, bool) assert Hippo does NOT reply (for silent errors)
+#   no_wait:         (optional, bool) don't wait for a reply (fire-and-forget)
+#   pause:           (optional, float) seconds to pause BEFORE this step
+# ──────────────────────────────────────────────────────────────────
+
+scenarios:
+
+  # ── GROUP: finance ─────────────────────────────────────────────
+  # Alice (+18005550001) tests all finance intents
+
+  - name: add_expense_single
+    group: finance
+    weight: 3
+    description: "Record a single expense in one message"
+    steps:
+      - phone: "+18005550001"
+        send: "花了$40吃午饭"
+        expect_contains: "40"
+
+  - name: add_expense_multiturn
+    group: finance
+    weight: 2
+    description: "Record expense across two messages — amount missing first"
+    steps:
+      - phone: "+18005550001"
+        send: "花了钱买咖啡"
+        # Hippo should ask for the amount
+      - phone: "+18005550001"
+        send: "15块"
+        expect_contains: "15"
+
+  - name: add_expense_cancel_midflow
+    group: finance
+    weight: 1
+    description: "Start an expense entry then cancel it"
+    steps:
+      - phone: "+18005550001"
+        send: "花了钱买东西"
+        # Hippo asks for amount
+      - phone: "+18005550001"
+        send: "取消"
+        expect_contains: "Cancelled"
+
+  - name: add_expense_english
+    group: finance
+    weight: 2
+    description: "English expense record"
+    steps:
+      - phone: "+18005550001"
+        send: "spent $20 on groceries"
+        expect_contains: "20"
+
+  - name: add_expense_mixed_language
+    group: finance
+    weight: 1
+    description: "Mixed English/Chinese expense"
+    steps:
+      - phone: "+18005550001"
+        send: "spend $50 on 午饭"
+        expect_contains: "50"
+
+  - name: add_income
+    group: finance
+    weight: 2
+    description: "Record income"
+    steps:
+      - phone: "+18005550001"
+        send: "收到工资$3000"
+        expect_contains: "3000"
+
+  - name: add_income_no_amount
+    group: finance
+    weight: 1
+    description: "Income without amount — multi-turn"
+    steps:
+      - phone: "+18005550001"
+        send: "收入了一些钱"
+      - phone: "+18005550001"
+        send: "500元"
+        expect_contains: "500"
+
+  - name: get_balance
+    group: finance
+    weight: 2
+    description: "Check account balance"
+    steps:
+      - phone: "+18005550001"
+        send: "余额多少"
+
+  - name: monthly_report
+    group: finance
+    weight: 2
+    description: "Request monthly spending summary"
+    steps:
+      - phone: "+18005550001"
+        send: "月报"
+
+  - name: set_budget
+    group: finance
+    weight: 1
+    description: "Set a spending budget"
+    steps:
+      - phone: "+18005550001"
+        send: "设置餐饮预算每月1000元"
+        expect_contains: "budget"
+
+  - name: expense_no_amount_give_up
+    group: finance
+    weight: 1
+    description: "Keep giving non-amount replies until Hippo gives up (tests MAX_RETRIES)"
+    steps:
+      - phone: "+18005550001"
+        send: "花了钱"
+      - phone: "+18005550001"
+        send: "不记得了"
+      - phone: "+18005550001"
+        send: "反正就是花了"
+        # After MAX_RETRIES Hippo should abandon
+
+
+  # ── GROUP: triggers (v0.9 Unified Thread — trigger field) ─────
+  # Bob (+18005550002) tests trigger creation via Thread service.
+  # v0.9 contract: reply MUST include "#" (shortId) because all triggers
+  # are saved as Unified Threads. "reminder" text check is legacy — use "#".
+
+  - name: add_reminder_single
+    group: triggers
+    weight: 3
+    description: "Set a once-trigger thread in one message — reply must include shortId"
+    steps:
+      - phone: "+18005550002"
+        send: "明天下午2点提醒我开会"
+        expect_contains: "#"
+
+  - name: add_reminder_multiturn
+    group: triggers
+    weight: 2
+    description: "Set a trigger thread — title first, time in second message"
+    steps:
+      - phone: "+18005550002"
+        send: "remind me to meet friends"
+      - phone: "+18005550002"
+        send: "tomorrow at noon"
+        expect_contains: "#"
+
+  - name: add_reminder_english
+    group: triggers
+    weight: 2
+    description: "English once-trigger thread"
+    steps:
+      - phone: "+18005550002"
+        send: "set an alarm at 7:30am"
+        expect_contains: "#"
+
+  - name: add_reminder_recurring
+    group: triggers
+    weight: 1
+    description: "Recurring trigger thread (cron) — reply includes shortId"
+    steps:
+      - phone: "+18005550002"
+        send: "每周一早上9点提醒我开会"
+        expect_contains: "#"
+        timeout: 60
+
+  - name: add_reminder_tonight
+    group: triggers
+    weight: 1
+    description: "Tonight trigger thread (fire_at same day)"
+    steps:
+      - phone: "+18005550002"
+        send: "今晚提醒我锁门"
+        expect_contains: "#"
+
+  - name: list_triggers
+    group: triggers
+    weight: 2
+    description: "List active trigger threads"
+    steps:
+      - phone: "+18005550002"
+        send: "我的提醒"
+
+  - name: acknowledge_trigger
+    group: triggers
+    weight: 2
+    description: "Acknowledge a fired trigger with affirmative phrases"
+    steps:
+      - phone: "+18005550002"
+        send: "Ok"
+      - phone: "+18005550002"
+        pause: 1.0
+        send: "好的"
+      - phone: "+18005550002"
+        pause: 1.0
+        send: "yes"
+      - phone: "+18005550002"
+        pause: 1.0
+        send: "收到"
+
+  - name: cancel_trigger_by_number
+    group: triggers
+    weight: 1
+    description: "Create a trigger then cancel it using 提醒N trailing-digit extraction (R2 fix)"
+    steps:
+      - phone: "+18005550002"
+        send: "remind me to review_cancel_alpha tomorrow at 10am"
+        expect_contains: "#"
+      - phone: "+18005550002"
+        pause: 1.0
+        send: "取消提醒 review_cancel_alpha"
+        expect_contains: "Cancelled"
+
+  - name: cancel_trigger_by_name
+    group: triggers
+    weight: 1
+    description: "Create a trigger then cancel it via partial word-set name match (R3 fix)"
+    steps:
+      - phone: "+18005550002"
+        send: "remind me to attend the quarterly_standup_review tomorrow at 3pm"
+        expect_contains: "#"
+      - phone: "+18005550002"
+        pause: 1.0
+        send: "cancel reminder quarterly_standup"
+        expect_contains: "Cancelled"
+
+  - name: get_schedule
+    group: triggers
+    weight: 1
+    description: "Ask about today's schedule"
+    steps:
+      - phone: "+18005550002"
+        send: "今天有什么安排"
+
+  - name: trigger_cancel_midflow
+    group: triggers
+    weight: 1
+    description: "Start setting a trigger then cancel"
+    steps:
+      - phone: "+18005550002"
+        send: "remind me"
+      - phone: "+18005550002"
+        send: "算了，不用了"
+        expect_contains: "Cancelled"
+
+  # v0.9 Unified Thread trigger-specific contract tests
+  - name: trigger_create_with_shortid
+    group: triggers
+    weight: 2
+    description: "v0.9: trigger creation must return shortId (#N) in reply"
+    steps:
+      - phone: "+18005550002"
+        send: "remind me to take medication tomorrow at 8am"
+        expect_contains: "#"
+
+  - name: trigger_thread_no_time
+    group: triggers
+    weight: 1
+    description: "v0.9: thread-only (no trigger time) — saved as trigger.type=none, returns #"
+    steps:
+      - phone: "+18005550002"
+        send: "thread: need to renew car insurance before it expires"
+        expect_contains: "#"
+
+
+  # ── GROUP: threads ──────────────────────────────────────────────
+  # Carol (+18005550003) tests all threads intents
+
+  - name: add_thread_chinese
+    group: threads
+    weight: 3
+    description: "Save a Chinese thread"
+    steps:
+      - phone: "+18005550003"
+        send: "记一下需要去药房拿药"
+        expect_contains: "thread"
+
+  - name: add_thread_english
+    group: threads
+    weight: 2
+    description: "Save an English thread"
+    steps:
+      - phone: "+18005550003"
+        send: "note: buy milk and bread on the way home"
+        expect_contains: "thread"
+
+  - name: add_thread_jot
+    group: threads
+    weight: 1
+    description: "Save a thread using 'jot' trigger word"
+    steps:
+      - phone: "+18005550003"
+        send: "jot call landlord about the heater"
+        expect_contains: "thread"
+
+  - name: add_thread_write_down
+    group: threads
+    weight: 1
+    description: "Save a thread using 'write down' trigger"
+    steps:
+      - phone: "+18005550003"
+        send: "write down the wifi password is Hippo2025"
+        expect_contains: "thread"
+
+  - name: list_threads
+    group: threads
+    weight: 2
+    description: "List recent threads"
+    steps:
+      - phone: "+18005550003"
+        send: "我的笔记"
+
+  - name: list_threads_english
+    group: threads
+    weight: 1
+    description: "List threads in English"
+    steps:
+      - phone: "+18005550003"
+        send: "list notes"
+
+  - name: search_threads_chinese
+    group: threads
+    weight: 2
+    description: "Search threads by Chinese keyword"
+    steps:
+      - phone: "+18005550003"
+        send: "找笔记 药房"
+
+  - name: search_threads_english
+    group: threads
+    weight: 1
+    description: "Search threads by English keyword"
+    steps:
+      - phone: "+18005550003"
+        send: "find note milk"
+
+  - name: add_thread_trigger_only
+    group: threads
+    weight: 1
+    description: "Thread trigger with no content — should NOT save (none intent)"
+    steps:
+      - phone: "+18005550003"
+        send: "笔记"
+        # Hippo should NOT save an empty thread; likely chat or 'none' response
+
+  # ── New design (v1.2): natural-language event creation ─────────
+  - name: add_thread_event_statement
+    group: threads
+    weight: 2
+    description: "Natural-language event statement without trigger word → thread_create intent"
+    steps:
+      - phone: "+18005550003"
+        send: "今天和王医生复诊，血压恢复正常，三个月后复查"
+        expect_contains: "#"
+
+  - name: add_thread_event_english
+    group: threads
+    weight: 1
+    description: "English natural-language event statement → thread_create intent"
+    steps:
+      - phone: "+18005550003"
+        send: "met the architect today about the kitchen renovation — he quoted $8k"
+        expect_contains: "#"
+
+  # ── /note bot commands ─────────────────────────────────────────
+  - name: add_thread_slash_cmd
+    group: threads
+    weight: 2
+    description: "Explicit /thread <content> bot command"
+    steps:
+      - phone: "+18005550003"
+        send: "/thread 参加了Q2规划会议，重点目标是用户增长30%"
+        expect_contains: "thread"
+
+  - name: thread_slash_list_n
+    group: threads
+    weight: 1
+    description: "/thread list N — list last N threads via bot command"
+    steps:
+      - phone: "+18005550003"
+        send: "/thread list 3"
+
+  - name: thread_slash_get
+    group: threads
+    weight: 1
+    description: "/thread get #<id> — view thread detail by short_id"
+    steps:
+      - phone: "+18005550003"
+        send: "/thread get #1"
+
+  - name: thread_slash_delete_confirm
+    group: threads
+    weight: 1
+    description: "/thread delete #<id> then confirm Y — two-turn deletion flow"
+    steps:
+      - phone: "+18005550003"
+        send: "/thread delete #1"
+      - phone: "+18005550003"
+        send: "Y"
+
+  # ── /find command ──────────────────────────────────────────────
+  - name: thread_find_slash_chinese
+    group: threads
+    weight: 2
+    description: "/find <query> — explicit search command in Chinese"
+    steps:
+      - phone: "+18005550003"
+        send: "/find 医生"
+
+  - name: thread_find_slash_english
+    group: threads
+    weight: 1
+    description: "/find <query> — explicit search command in English"
+    steps:
+      - phone: "+18005550003"
+        send: "/find renovation"
+
+  - name: thread_question_search
+    group: threads
+    weight: 1
+    description: "Natural-language question → question intent → thread search"
+    steps:
+      - phone: "+18005550003"
+        send: "上次我去看医生是什么时候？"
+
+  # ── /link commands ─────────────────────────────────────────────
+  - name: thread_link_cmd
+    group: threads
+    weight: 1
+    description: "/link #<id_A> #<id_B> — manually link two threads"
+    steps:
+      - phone: "+18005550003"
+        send: "/link #1 #2"
+
+  - name: thread_unlink_cmd
+    group: threads
+    weight: 1
+    description: "/unlink #<id_A> #<id_B> — remove link between two threads"
+    steps:
+      - phone: "+18005550003"
+        send: "/unlink #1 #2"
+
+  - name: thread_links_view_cmd
+    group: threads
+    weight: 1
+    description: "/thread links #<id> — view all links for a thread"
+    steps:
+      - phone: "+18005550003"
+        send: "/thread links #1"
+
+
+  # ── Entity correlation tests ───────────────────────────────────
+  - name: thread_entity_correlation_health
+    group: threads
+    weight: 2
+    description: "Two sequential threads about same doctor — second reply shows history"
+    steps:
+      - phone: "+18005550003"
+        send: "今天和王医生复诊，血压恢复正常，三个月后复查"
+        expect_contains: "#"
+      - phone: "+18005550003"
+        pause: 5.0
+        send: "note: 王医生说要继续监测血压，每周测量两次"
+        expect_contains: "#"
+
+  - name: thread_entity_correlation_work
+    group: threads
+    weight: 1
+    description: "Two threads about same project/person — second should surface history"
+    steps:
+      - phone: "+18005550003"
+        send: "met the architect today about the kitchen renovation — he quoted $8k"
+        expect_contains: "#"
+      - phone: "+18005550003"
+        pause: 5.0
+        send: "note: architect called back, can start renovation next month"
+        expect_contains: "#"
+
+  - name: thread_save_then_get
+    group: threads
+    weight: 2
+    description: "Save a thread then retrieve it by short_id"
+    steps:
+      - phone: "+18005550003"
+        send: "记一下：明天要交水电费，金额是$85"
+        expect_contains: "#"
+      - phone: "+18005550003"
+        pause: 2.0
+        send: "/thread list 3"
+
+  - name: thread_save_then_find
+    group: threads
+    weight: 2
+    description: "Save a thread then search for it"
+    steps:
+      - phone: "+18005550003"
+        send: "jot dentist appointment scheduled for June 15th at 3pm"
+        expect_contains: "#"
+      - phone: "+18005550003"
+        pause: 2.0
+        send: "/find dentist"
+
+  - name: thread_delete_natural
+    group: threads
+    weight: 2
+    description: "Save a thread then delete it by title with confirmation"
+    steps:
+      - phone: "+18005550003"
+        send: "thread: deletion_smoke_test_{{run_id}}"
+        expect_contains: "#"
+      - phone: "+18005550003"
+        pause: 1.0
+        send: "delete thread deletion_smoke_test_{{run_id}}"
+        expect_contains: "Delete"
+      - phone: "+18005550003"
+        pause: 1.0
+        send: "yes"
+        expect_contains: "deleted"
+
+
+  # ── GROUP: chat ───────────────────────────────────────────────
+  # Dave (+18005550004) tests general conversational messages
+
+  - name: greeting_english
+    group: chat
+    weight: 3
+    description: "Simple English greeting"
+    steps:
+      - phone: "+18005550004"
+        send: "Hello Hippo"
+
+  - name: greeting_chinese
+    group: chat
+    weight: 3
+    description: "Chinese greeting"
+    steps:
+      - phone: "+18005550004"
+        send: "你好"
+
+  - name: question_what_can_you_do
+    group: chat
+    weight: 2
+    description: "Ask what Hippo can do"
+    steps:
+      - phone: "+18005550004"
+        send: "你能做什么？"
+
+  - name: question_english
+    group: chat
+    weight: 2
+    description: "Open-ended English question"
+    steps:
+      - phone: "+18005550004"
+        send: "What's the weather like today?"
+
+  - name: chat_after_finance
+    group: chat
+    weight: 1
+    description: "Expense then chat in same session"
+    steps:
+      - phone: "+18005550004"
+        send: "spent $10 on coffee"
+        expect_contains: "10"
+      - phone: "+18005550004"
+        pause: 1.0
+        send: "Thanks!"
+
+  - name: ambiguous_short_message
+    group: chat
+    weight: 2
+    description: "Very short ambiguous message that is NOT affirmative"
+    steps:
+      - phone: "+18005550004"
+        send: "hmm"
+
+  - name: long_chat_message
+    group: chat
+    weight: 1
+    description: "Long conversational paragraph — no intent"
+    steps:
+      - phone: "+18005550004"
+        send: "I've been thinking about managing my finances better this year. Do you have any tips on how to track expenses consistently without it feeling like a chore?"
+
+  - name: expense_then_note_followup
+    group: chat
+    weight: 1
+    description: "Record expense then jot a follow-up thread"
+    steps:
+      - phone: "+18005550004"
+        send: "spent $250 on car repair"
+        expect_contains: "250"
+      - phone: "+18005550004"
+        pause: 2.0
+        send: "note: need to claim insurance reimbursement for car repair"
+        expect_contains: "#"
+
+  - name: multi_intent_session
+    group: chat
+    weight: 1
+    description: "Trigger thread then thread in same session — tests session isolation"
+    steps:
+      - phone: "+18005550004"
+        send: "remind me to call the bank tomorrow at 10am"
+        expect_contains: "#"
+      - phone: "+18005550004"
+        pause: 3.0
+        send: "note: bank account might have overdraft fee, check statement"
+        expect_contains: "#"
+
+
+  # ── GROUP: errors ──────────────────────────────────────────────
+  # Eve (+18005550005) tests fault tolerance, edge cases, and malformed input
+  # Eve NEVER creates triggers, so her phone is guaranteed to have no awaiting threads.
+
+  - name: trigger_snooze_no_awaiting
+    group: errors
+    weight: 1
+    description: "Snooze with no awaiting thread — graceful error, not a crash (Eve has no triggers)"
+    # Eve's phone never creates triggers, so ack_status=awaiting is impossible for her.
+    # This makes the 'No reminder' assertion deterministic regardless of Trigger Monitor timing.
+    steps:
+      - phone: "+18005550005"
+        send: "snooze 30 minutes"
+        expect_contains: "No reminder"
+
+  - name: gibberish
+    group: errors
+    weight: 2
+    description: "Pure gibberish — Hippo should not crash"
+    steps:
+      - phone: "+18005550005"
+        send: "asdfkjahsdfkjah!!@@##"
+
+  - name: empty_looking_message
+    group: errors
+    weight: 1
+    description: "Message with only spaces/punctuation"
+    steps:
+      - phone: "+18005550005"
+        send: "   ..."
+
+  - name: very_long_message
+    group: errors
+    weight: 1
+    description: "500-character message — tests length handling"
+    steps:
+      - phone: "+18005550005"
+        send: "花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱 buy coffee 花了钱"
+
+  - name: special_characters
+    group: errors
+    weight: 1
+    description: "SQL-injection-looking input — must be handled safely"
+    steps:
+      - phone: "+18005550005"
+        send: "花了$100'; DROP TABLE expenses;--"
+
+  - name: emoji_only
+    group: errors
+    weight: 1
+    description: "Message with only emoji"
+    steps:
+      - phone: "+18005550005"
+        send: "😂🔥💰💸"
+
+  - name: rapid_fire_messages
+    group: errors
+    weight: 1
+    description: "Three messages in rapid succession from same phone — tests no crash, not reply order"
+    steps:
+      - phone: "+18005550005"
+        send: "花了$10"
+        no_wait: true
+      - phone: "+18005550005"
+        send: "花了$20"
+        no_wait: true
+      - phone: "+18005550005"
+        send: "花了$30"
+        no_wait: true
+      - phone: "+18005550005"
+        pause: 5.0
+        send: "余额"
+        # Drain any queued rapid-fire replies; balance confirms OurCents is still healthy
+
+  - name: acknowledge_no_pending_reminder
+    group: errors
+    weight: 1
+    description: "Acknowledge a reminder when none is pending"
+    steps:
+      - phone: "+18005550005"
+        send: "ok"
+        # Should get a graceful response, not a crash
+
+  - name: cancel_nonexistent_reminder
+    group: errors
+    weight: 1
+    description: "Cancel a reminder that does not exist"
+    steps:
+      - phone: "+18005550005"
+        send: "cancel reminder 999"
+
+  - name: unicode_edge_case
+    group: errors
+    weight: 1
+    description: "Mixed-direction unicode (RTL + LTR)"
+    steps:
+      - phone: "+18005550005"
+        send: "花了 $50 على الغداء"
+
+  - name: search_threads_no_query
+    group: errors
+    weight: 1
+    description: "Search threads with no search term — should ask or return none"
+    steps:
+      - phone: "+18005550005"
+        send: "find note"
+
+  - name: expense_then_cancel_then_new
+    group: errors
+    weight: 1
+    description: "Start expense, cancel, then start fresh — pending session must be cleared"
+    steps:
+      - phone: "+18005550005"
+        send: "花了钱"
+      - phone: "+18005550005"
+        send: "取消"
+        expect_contains: "Cancelled"
+      - phone: "+18005550005"
+        send: "花了$15买了杂志"
+        expect_contains: "15"
+
+  - name: service_unavailable_simulation
+    group: errors
+    weight: 1
+    description: "Intent that maps to a service that may be down (get_balance)"
+    steps:
+      - phone: "+18005550005"
+        send: "账户余额"
+
+  - name: thread_get_nonexistent
+    group: errors
+    weight: 1
+    description: "/thread get with non-existent short_id — graceful not-found response"
+    steps:
+      - phone: "+18005550005"
+        send: "/thread get #99999"
+
+  - name: thread_link_same_id
+    group: errors
+    weight: 1
+    description: "/link a thread to itself — should be rejected (schema CHECK constraint)"
+    steps:
+      - phone: "+18005550005"
+        send: "/link #1 #1"
+
+  - name: thread_delete_nonexistent
+    group: errors
+    weight: 1
+    description: "/thread delete with non-existent short_id — graceful not-found"
+    steps:
+      - phone: "+18005550005"
+        send: "/thread delete #99999"
+
+  - name: thread_find_empty_query
+    group: errors
+    weight: 1
+    description: "/find with no search term — should ask for a query, not crash"
+    steps:
+      - phone: "+18005550005"
+        send: "/find"

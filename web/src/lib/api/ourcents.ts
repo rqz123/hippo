@@ -1,3 +1,5 @@
+import { hippoFamilies, fetchOurCentsToken } from "./gateway";
+
 const OURCENTS_BASE = `${window.location.protocol}//${window.location.hostname}:8001`;
 
 function getAuthHeaders(): Record<string, string> {
@@ -5,15 +7,80 @@ function getAuthHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${OURCENTS_BASE}${path}`, {
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
-    ...options,
+export interface OurCentsSession {
+  access_token: string;
+  user_id: number | string;
+  family_id: number | string;
+  family_name: string;
+  /** Hippo family id this token was minted for. */
+  hippo_family_id: string;
+}
+
+let pendingToken: Promise<string> | null = null;
+
+/**
+ * Obtain an OurCents JWT for an Hippo family from the gateway
+ * (POST /api/hippo/ourcents-token). Uses the chosen family
+ * (localStorage "ourcents_family_id") or the first family.
+ */
+export function refreshToken(): Promise<string> {
+  if (pendingToken) return pendingToken;
+  pendingToken = (async () => {
+    let familyId = localStorage.getItem("ourcents_family_id") ?? "";
+    if (!familyId) {
+      const families = await hippoFamilies.list();
+      if (families.length === 0) {
+        throw new Error("No Hippo family yet — create one in Settings → Family & Users first.");
+      }
+      familyId = families[0].id;
+    }
+    const data = await fetchOurCentsToken(familyId);
+    const session: OurCentsSession = { ...data, hippo_family_id: familyId };
+    localStorage.setItem("ourcents_token", data.access_token);
+    localStorage.setItem("ourcents_user", JSON.stringify(session));
+    return data.access_token;
+  })().finally(() => {
+    pendingToken = null;
   });
+  return pendingToken;
+}
+
+/** Switch OurCents to another Hippo family and fetch a fresh token. */
+export function selectFamily(hippoFamilyId: string) {
+  localStorage.setItem("ourcents_family_id", hippoFamilyId);
+  localStorage.removeItem("ourcents_token");
+  return refreshToken();
+}
+
+async function ensureToken(): Promise<void> {
+  if (!localStorage.getItem("ourcents_token")) await refreshToken();
+}
+
+/** fetch() against OurCents with auto token fetch and a single retry on 401. */
+async function authedFetch(path: string, init: RequestInit = {}, json = true): Promise<Response> {
+  await ensureToken();
+  const doFetch = () =>
+    fetch(`${OURCENTS_BASE}${path}`, {
+      ...init,
+      headers: {
+        ...(json ? { "Content-Type": "application/json" } : {}),
+        ...getAuthHeaders(),
+        ...((init.headers as Record<string, string> | undefined) ?? {}),
+      },
+    });
+  let res = await doFetch();
   if (res.status === 401) {
     localStorage.removeItem("ourcents_token");
-    localStorage.removeItem("ourcents_user");
-    throw new Error("OurCents session expired — please log in to OurCents again.");
+    await refreshToken();
+    res = await doFetch();
+  }
+  return res;
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await authedFetch(path, options);
+  if (res.status === 401) {
+    throw new Error("OurCents rejected the Hippo-issued token.");
   }
   if (!res.ok) {
     const text = await res.text();
@@ -23,37 +90,10 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export interface LoginResponse {
-  access_token: string;
-  user_id: number;
-  family_id: number;
-  username: string;
-  family_name: string;
-  is_admin: boolean;
-}
-
-export async function register(familyName: string, username: string, password: string): Promise<void> {
-  await fetch(`${OURCENTS_BASE}/api/ourcents/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      family_name: familyName,
-      admin_username: username,
-      admin_email: `${username}@alfred.local`,
-      admin_password: password,
-    }),
-  });
-  // ignore errors (e.g. already registered)
-}
-
-export async function login(username: string, password: string): Promise<LoginResponse> {
-  const data = await request<LoginResponse>("/api/ourcents/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ username, password }),
-  });
-  localStorage.setItem("ourcents_token", data.access_token);
-  localStorage.setItem("ourcents_user", JSON.stringify(data));
-  return data;
+/** Returns the OurCents bearer token, fetching one if needed (for raw fetches like images). */
+export async function getToken(): Promise<string> {
+  await ensureToken();
+  return localStorage.getItem("ourcents_token") ?? "";
 }
 
 export function logout() {
@@ -83,11 +123,7 @@ export function getReceipt(id: number) {
 export async function uploadReceipt(file: File) {
   const form = new FormData();
   form.append("file", file);
-  const res = await fetch(`${OURCENTS_BASE}/api/ourcents/receipts/upload`, {
-    method: "POST",
-    headers: getAuthHeaders(),
-    body: form,
-  });
+  const res = await authedFetch("/api/ourcents/receipts/upload", { method: "POST", body: form }, false);
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
@@ -105,30 +141,4 @@ export function deleteReceipt(id: number) {
 
 export function getRules() {
   return request<Record<string, unknown>>("/api/ourcents/settings/rules");
-}
-
-// ── Phone bindings ──────────────────────────────────────────────
-
-export interface PhoneBinding {
-  id: number;
-  phone: string;
-  username: string;
-  created_at: string;
-}
-
-export function listPhoneBindings() {
-  return request<PhoneBinding[]>("/api/ourcents/phone/bindings");
-}
-
-export function bindPhone(phone: string) {
-  return request<void>("/api/ourcents/phone/bind", {
-    method: "POST",
-    body: JSON.stringify({ phone }),
-  });
-}
-
-export function unbindPhone(phone: string) {
-  return request<void>(`/api/ourcents/phone/bindings/${encodeURIComponent(phone)}`, {
-    method: "DELETE",
-  });
 }

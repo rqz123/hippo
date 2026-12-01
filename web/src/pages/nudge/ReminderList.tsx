@@ -190,7 +190,7 @@ function AwaitingRow({ reminder }: { reminder: Reminder }) {
         )}
       </div>
       <p style={{ fontSize: 12, color: "#b91c1c", margin: 0 }}>
-        Reply "OK" on WhatsApp to confirm {label}.
+        Reply "OK" on Telegram to confirm {label}.
       </p>
     </li>
   );

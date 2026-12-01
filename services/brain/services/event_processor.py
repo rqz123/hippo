@@ -52,7 +52,10 @@ def _process_thread(event: dict, entities: dict, user_id: str, family_id: str) -
         "urgency": 0.5, "social_bond": 0.5, "goal_alignment": 0.5
     }
 
-    embedding = get_embedding(content)
+    mode, embedding = get_embedding(content)
+    if embedding is None:
+        logger.warning("Thread %s not added to memory: %s embedding unavailable", entities.get("thread_id"), mode)
+        return
 
     category = entities.get("category") or "life"
     trigger_type = (entities.get("trigger") or {}).get("type") or "none"
@@ -63,6 +66,7 @@ def _process_thread(event: dict, entities: dict, user_id: str, family_id: str) -
         family_id=family_id,
         thread_id=thread_id,
         embedding=embedding,
+        mode=mode,
         payload={
             "user_id": user_id,
             "content": content[:200],
@@ -93,6 +97,7 @@ def _process_thread(event: dict, entities: dict, user_id: str, family_id: str) -
         thread_embedding=embedding,
         intent_vector=intent_vector,
         acl_tier=acl_tier,
+        mode=mode,
     )
 
 
@@ -107,12 +112,16 @@ def _process_expense(event: dict, entities: dict, user_id: str, family_id: str) 
         logger.debug("Expense event has no text content, skipping embed")
         return
 
-    embedding = get_embedding(text)
+    mode, embedding = get_embedding(text)
+    if embedding is None:
+        logger.warning("Expense %s not added to memory: %s embedding unavailable", expense_id, mode)
+        return
 
     qdrant_service.upsert_expense(
         family_id=family_id,
         expense_id=expense_id,
         embedding=embedding,
+        mode=mode,
         payload={
             "user_id": user_id,
             "merchant_name": merchant,

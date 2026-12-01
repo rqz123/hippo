@@ -4,7 +4,7 @@ import mimetypes
 from pathlib import Path
 from uuid import uuid4
 
-logger = logging.getLogger("alfred.media")
+logger = logging.getLogger("hippo.media")
 
 # Stored alongside the DB: backend/media/
 MEDIA_DIR = Path(__file__).resolve().parent.parent.parent / "media"

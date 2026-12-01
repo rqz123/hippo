@@ -89,9 +89,9 @@ kill_switches = Table(
 persona_profiles = Table(
     "persona_profiles",
     metadata,
-    Column("id", String, primary_key=True),       # family_id + ":" + user_phone
+    Column("id", String, primary_key=True),       # family_id + ":" + user_id
     Column("family_id", String, nullable=False),
-    Column("user_phone", String, nullable=False),
+    Column("user_id", String, nullable=False),
     Column("display_name", String, nullable=True),
     # interaction_rules fields (Patch E)
     Column("implicit_ack_enabled", Boolean, nullable=False, default=False),

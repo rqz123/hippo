@@ -152,7 +152,7 @@ def _parse_trigger_json(row) -> dict:
 
 def _build_thread_out(row, all_rows: list, all_links: list) -> ThreadOut:
     thread_id = row["id"]
-    phone = row.get("triggerSource")
+    uid = row.get("triggerSource")
 
     explicit_ids: set[str] = set()
     for lnk in all_links:
@@ -173,9 +173,9 @@ def _build_thread_out(row, all_rows: list, all_links: list) -> ThreadOut:
         my_ents.update(v)
 
     entity_related_ids: set[str] = set()
-    if my_ents and phone:
+    if my_ents and uid:
         for r in all_rows:
-            if r["id"] == thread_id or r.get("triggerSource") != phone:
+            if r["id"] == thread_id or r.get("triggerSource") != uid:
                 continue
             r_ents = r.get("entities") or {}
             if isinstance(r_ents, str):
@@ -211,7 +211,7 @@ def _build_thread_out(row, all_rows: list, all_links: list) -> ThreadOut:
         tags=row.get("tags"),
         entities=ents if any(ents.values()) else None,
         relatedIds=related_short_ids or None,
-        triggerSource=phone,
+        triggerSource=uid,
         trigger=_parse_trigger_json(row) or None,
         snoozeCount=row.get("snoozeCount", 0),
         source=row.get("source"),
@@ -227,18 +227,18 @@ def _build_thread_out(row, all_rows: list, all_links: list) -> ThreadOut:
 async def create_thread(data: ThreadCreate, _: TokenPayload = Depends(verify_token)):
     now = datetime.now(timezone.utc).isoformat()
     thread_id = str(uuid.uuid4())
-    phone = data.triggerSource
+    uid = data.triggerSource
     next_short_id: Optional[int] = None
-    if phone:
+    if uid:
         with engine.connect() as conn:
             max_sid = conn.execute(
-                select(func.max(threads.c.shortId)).where(threads.c.triggerSource == phone)
+                select(func.max(threads.c.shortId)).where(threads.c.triggerSource == uid)
             ).scalar()
         next_short_id = (max_sid or 0) + 1
     trigger = data.trigger or {"type": "none", "fire_at": None, "cron": None, "location": None, "ack_status": "pending", "ack_timeout_at": None}
-    acl = data.acl or {"tier": "shared", "created_by": phone, "visible_to": []}
+    acl = data.acl or {"tier": "shared", "created_by": uid, "visible_to": []}
     if not acl.get("created_by"):
-        acl["created_by"] = phone
+        acl["created_by"] = uid
     row = {
         "id": thread_id,
         "shortId": next_short_id,
@@ -247,7 +247,7 @@ async def create_thread(data: ThreadCreate, _: TokenPayload = Depends(verify_tok
         "category": data.category or "life",
         "tags": data.tags,
         "entities": None,
-        "triggerSource": phone,
+        "triggerSource": uid,
         "trigger": json.dumps(trigger),
         "acl": json.dumps(acl),
         "snoozeCount": 0,
@@ -379,16 +379,16 @@ def _thread_trigger_summary(r, t: dict) -> dict:
         "category": r.get("category"),
         "trigger_source": r.get("triggerSource"),
         "trigger": t,
-        "family_id": None,
+        "family_id": r.get("familyId"),
         "acl_tier": acl_tier,
     }
 
 
 # API key auth used by Brain-facing endpoints (defined here so it's available before first use)
-_ALFRED_API_KEY = (
+_HIPPO_API_KEY = (
     os.environ.get("THREAD_API_KEY", "")
     or os.environ.get("NUDGE_API_KEY", "")
-    or os.environ.get("ALFRED_API_KEY", "")
+    or os.environ.get("HIPPO_API_KEY", "")
 )
 _DEFAULT_TZ = (
     os.environ.get("THREAD_DEFAULT_TIMEZONE", "")
@@ -396,12 +396,12 @@ _DEFAULT_TZ = (
 )
 
 
-def _verify_alfred_key(x_alfred_api_key: str | None = Header(default=None)) -> None:
-    if not _ALFRED_API_KEY or x_alfred_api_key != _ALFRED_API_KEY:
-        raise HTTPException(status_code=401, detail="Invalid Alfred API key")
+def _verify_hippo_key(x_hippo_api_key: str | None = Header(default=None)) -> None:
+    if not _HIPPO_API_KEY or x_hippo_api_key != _HIPPO_API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid Hippo API key")
 
 
-@router.get("/triggers/pending", dependencies=[Depends(_verify_alfred_key)])
+@router.get("/triggers/pending", dependencies=[Depends(_verify_hippo_key)])
 async def get_pending_triggers(lookahead_minutes: int = 5):
     """Return threads whose trigger fire_at is within the next N minutes (Brain polling)."""
     now = datetime.now(timezone.utc)
@@ -426,7 +426,7 @@ async def get_pending_triggers(lookahead_minutes: int = 5):
     return results
 
 
-@router.get("/triggers/awaiting", dependencies=[Depends(_verify_alfred_key)])
+@router.get("/triggers/awaiting", dependencies=[Depends(_verify_hippo_key)])
 async def get_awaiting_triggers():
     """Return threads in awaiting state (Brain polls to detect ack timeouts)."""
     with engine.connect() as conn:
@@ -447,7 +447,7 @@ async def get_awaiting_triggers():
     return results
 
 
-@router.patch("/threads/{thread_id}/trigger-status", dependencies=[Depends(_verify_alfred_key)])
+@router.patch("/threads/{thread_id}/trigger-status", dependencies=[Depends(_verify_hippo_key)])
 async def update_trigger_status(thread_id: str, data: TriggerStatusUpdate):
     """Atomic CAS update of trigger.ack_status. Returns 409 if current status does not match expected."""
     now = datetime.now(timezone.utc).isoformat()
@@ -481,13 +481,13 @@ async def update_trigger_status(thread_id: str, data: TriggerStatusUpdate):
     return {"thread_id": thread_id, "ack_status": data.new_status}
 
 
-@router.get("/alfred/threads", dependencies=[Depends(_verify_alfred_key)])
-async def list_alfred_threads(user_phone: str):
-    """Return active threads for a given user_phone. Brain uses this for proactive nudge scanning."""
+@router.get("/hippo/threads", dependencies=[Depends(_verify_hippo_key)])
+async def list_hippo_threads(user_id: str):
+    """Return active threads for a given user_id. Brain uses this for proactive nudge scanning."""
     with engine.connect() as conn:
         rows = conn.execute(
             select(threads).where(
-                threads.c.triggerSource == user_phone,
+                threads.c.triggerSource == user_id,
                 threads.c.status == "active",
             )
         ).mappings().all()
@@ -504,17 +504,17 @@ async def list_alfred_threads(user_phone: str):
 
 
 # ─────────────────────────────────────────────────────
-# ASI (Alfred Service Interface) endpoints
+# ASI (Hippo Service Interface) endpoints
 # ─────────────────────────────────────────────────────
 
-def _next_short_id(conn, phone: str) -> int:
+def _next_short_id(conn, uid: str) -> int:
     max_sid = conn.execute(
-        select(func.max(threads.c.shortId)).where(threads.c.triggerSource == phone)
+        select(func.max(threads.c.shortId)).where(threads.c.triggerSource == uid)
     ).scalar()
     return (max_sid or 0) + 1
 
 
-@router.delete("/alfred/admin/clear", status_code=204, dependencies=[Depends(_verify_alfred_key)])
+@router.delete("/hippo/admin/clear", status_code=204, dependencies=[Depends(_verify_hippo_key)])
 async def admin_clear_threads():
     """Clear all threads and legacy reminders (dev/test only)."""
     with engine.connect() as conn:
@@ -524,17 +524,18 @@ async def admin_clear_threads():
         conn.commit()
 
 
-class AlfredExecuteRequest(BaseModel):
+class HippoExecuteRequest(BaseModel):
     request_id: str
-    user_id: str
-    whatsapp_id: str
+    user_id: str                       # Hippo user id (usr_...)
+    family_id: Optional[str] = None
+    source: str = "telegram"           # telegram | voice | web
     intent: str
     entities: dict[str, Any] = {}
     session: dict = {}
     timestamp: str = ""
 
 
-class AlfredExecuteResponse(BaseModel):
+class HippoExecuteResponse(BaseModel):
     request_id: str
     status: str
     message: str = ""
@@ -548,7 +549,7 @@ def health():
     return {"service": "thread", "status": "ok", "version": "1.0.0"}
 
 
-@router.get("/alfred/capabilities", dependencies=[Depends(_verify_alfred_key)])
+@router.get("/hippo/capabilities", dependencies=[Depends(_verify_hippo_key)])
 def capabilities():
     return {
         "service": "thread",
@@ -616,16 +617,16 @@ def _fmt_local(iso: str) -> str:
         return iso
 
 
-@router.post("/alfred/execute", response_model=AlfredExecuteResponse, dependencies=[Depends(_verify_alfred_key)])
-async def alfred_execute(req: AlfredExecuteRequest):
+@router.post("/hippo/execute", response_model=HippoExecuteResponse, dependencies=[Depends(_verify_hippo_key)])
+async def hippo_execute(req: HippoExecuteRequest):
 
     # ── list_reminders ────────────────────────────────────────────────
     if req.intent == "list_reminders":
-        phone = req.whatsapp_id
+        uid = req.user_id
         with engine.connect() as conn:
             rows = conn.execute(
                 select(threads).where(
-                    threads.c.triggerSource == phone,
+                    threads.c.triggerSource == uid,
                     threads.c.trigger.isnot(None),
                     threads.c.status == "active",
                 )
@@ -640,7 +641,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
             due.append((r, t))
         due.sort(key=lambda x: x[1].get("fire_at") or "")
         if not due:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
                 message="You have no pending reminders.",
             )
@@ -650,7 +651,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
             title = r.get("title") or r.get("content", "")[:40]
             lines.append(f"#{r.get('shortId')}: {title} @ {fire}")
         lines.append('\nTo cancel, say "cancel reminder #N"')
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message="Your reminders:\n" + "\n".join(lines),
         )
@@ -659,11 +660,11 @@ async def alfred_execute(req: AlfredExecuteRequest):
     if req.intent == "get_schedule":
         date_entity = req.entities.get("date", "today")
         target_date, start_iso, end_iso = _day_utc_bounds(date_entity)
-        phone = req.whatsapp_id
+        uid = req.user_id
         with engine.connect() as conn:
             rows = conn.execute(
                 select(threads).where(
-                    threads.c.triggerSource == phone,
+                    threads.c.triggerSource == uid,
                     threads.c.trigger.isnot(None),
                     threads.c.status == "active",
                 )
@@ -680,7 +681,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
         due.sort(key=lambda x: x[1].get("fire_at") or "")
         label = {"today": "Today", "tomorrow": "Tomorrow", "yesterday": "Yesterday"}.get(date_entity, "Today")
         if not due:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
                 message=f"No reminders scheduled for {label.lower()} ({target_date}).",
             )
@@ -688,7 +689,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
             f"#{r.get('shortId')}: {r.get('title') or r.get('content','')[:40]} @ {_fmt_utc_time(t['fire_at'])}"
             for r, t in due
         ]
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"{label}'s schedule ({target_date}):\n" + "\n".join(lines),
         )
@@ -697,16 +698,16 @@ async def alfred_execute(req: AlfredExecuteRequest):
     if req.intent == "cancel_reminder":
         ref = (req.entities.get("ref") or req.entities.get("title") or "").strip()
         if not ref:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA",
                 message='Which reminder should I cancel? Say the number, e.g. "cancel reminder 1".',
             )
-        phone = req.whatsapp_id
+        uid = req.user_id
         with engine.connect() as conn:
             user_rows = conn.execute(
                 select(threads).where(
-                    threads.c.triggerSource == phone,
+                    threads.c.triggerSource == uid,
                     threads.c.status == "active",
                     threads.c.trigger.isnot(None),
                 ).order_by(threads.c.createdAt)
@@ -735,7 +736,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
                 matched_trigger = t
                 break
         if matched_row is None:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 message=f'I couldn\'t find a reminder matching "{ref}". Say "list reminders" to see yours.',
             )
@@ -750,26 +751,31 @@ async def alfred_execute(req: AlfredExecuteRequest):
             )
             conn.commit()
         title = matched_row.get("title") or matched_row.get("content", "")[:40]
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"Cancelled Thread #{matched_row.get('shortId')}: {title}",
         )
 
     # ── add_reminder ─────────────────────────────────────────────────
     if req.intent == "add_reminder":
-        title = req.entities.get("title", "")
+        # text = the whole message: the time rules read it as it was said, not the title
+        # a model extracted (a small local model drops "明天下午2点" from "开会").
+        text = str(req.entities.get("text") or "").strip()
+        title = str(req.entities.get("title") or "").strip() or text
         if not title:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA",
                 message="Please tell me what to remind you about, e.g.: remind me to call John tomorrow",
             )
         # time_hint carries the raw follow-up text (e.g. "tomorrow at noon")
         # so the parser sees the full phrase, not just the extracted date keyword.
-        time_hint = (req.entities.get("time_hint") or "").strip()
-        date_hint = (req.entities.get("date") or "").strip()
+        time_hint = str(req.entities.get("time_hint") or "").strip()
+        date_hint = str(req.entities.get("date") or "").strip()
         if time_hint and time_hint.lower() not in title.lower():
             parse_input = f"{title} {time_hint}"
+        elif text:
+            parse_input = text
         elif date_hint and date_hint.lower() not in title.lower():
             parse_input = f"{title} {date_hint}"
         else:
@@ -779,19 +785,19 @@ async def alfred_execute(req: AlfredExecuteRequest):
         except Exception:
             result = {
                 "reminder": {"title": title, "type": "once", "fireAt": None, "cronExpression": None,
-                             "timezone": _DEFAULT_TZ, "triggerSource": "whatsapp", "triggerCondition": None, "body": title},
+                             "timezone": _DEFAULT_TZ, "triggerSource": "hippo", "triggerCondition": None, "body": title},
                 "confidence": 0.5, "rawInterpretation": title,
             }
         parsed = result["reminder"]
         fire_at = parsed.get("fireAt")
         cron = parsed.get("cronExpression")
         if not fire_at and not cron:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA",
                 message='When should I remind you? Please include a time, e.g. "tomorrow at 9am" or "every Monday at 8am".',
             )
-        phone = req.whatsapp_id
+        uid = req.user_id
         now = datetime.now(timezone.utc).isoformat()
         tz_name = parsed.get("timezone", _DEFAULT_TZ)
         fire_at_utc = _to_utc_iso(fire_at, tz_name)
@@ -802,17 +808,17 @@ async def alfred_execute(req: AlfredExecuteRequest):
             "location": None, "ack_status": "pending", "ack_timeout_at": None,
         }
         thread_title = parsed.get("title", title)
-        acl_reminder = {"tier": "shared", "created_by": phone, "visible_to": []}
+        acl_reminder = {"tier": "shared", "created_by": uid, "visible_to": []}
         with engine.connect() as conn:
-            next_sid = _next_short_id(conn, phone)
+            next_sid = _next_short_id(conn, uid)
             thread_id = str(uuid.uuid4())
             conn.execute(insert(threads).values(
                 id=thread_id, shortId=next_sid,
                 title=thread_title, content=thread_title,
                 category="routine", trigger=json.dumps(trigger),
                 acl=json.dumps(acl_reminder),
-                snoozeCount=0, source="whatsapp",
-                triggerSource=phone, status="active",
+                snoozeCount=0, source=req.source,
+                triggerSource=uid, familyId=req.family_id, status="active",
                 createdAt=now, updatedAt=now,
             ))
             conn.commit()
@@ -822,7 +828,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
             fire_display = f"recurring ({cron})"
         else:
             fire_display = "TBD"
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"Thread #{next_sid} set: {thread_title}\nAt: {fire_display}",
             data={
@@ -837,18 +843,21 @@ async def alfred_execute(req: AlfredExecuteRequest):
 
     # ── acknowledge_reminder ─────────────────────────────────────────
     if req.intent == "acknowledge_reminder":
-        phone = req.whatsapp_id
+        uid = req.user_id
         with engine.connect() as conn:
             all_active = conn.execute(
                 select(threads).where(
-                    threads.c.triggerSource == phone,
+                    threads.c.triggerSource == uid,
                     threads.c.status == "active",
                     threads.c.trigger.isnot(None),
                 )
             ).mappings().all()
         awaiting = [(r, t) for r in all_active if (t := _parse_trigger_json(r)) and t.get("ack_status") == "awaiting"]
+        only_sid = str(req.entities.get("short_id") or "").strip().lstrip("#")
+        if only_sid.isdigit():
+            awaiting = [(r, t) for r, t in awaiting if r.get("shortId") == int(only_sid)]
         if not awaiting:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
                 message="No reminders are waiting for confirmation.",
             )
@@ -872,20 +881,20 @@ async def alfred_execute(req: AlfredExecuteRequest):
                 conn.commit()
             title = row.get("title") or row.get("content", "")[:40]
             confirmed.append(f"#{row.get('shortId')}: {title}")
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message="✓ Got it! Confirmed:\n" + "\n".join(confirmed),
         )
 
     # ── snooze_thread ────────────────────────────────────────────────
     if req.intent == "snooze_thread":
-        phone = req.whatsapp_id
+        uid = req.user_id
         ref = str(req.entities.get("short_id") or req.entities.get("ref") or "").strip().lstrip("#")
         delay_minutes = int(req.entities.get("delay_minutes") or 30)
         with engine.connect() as conn:
             user_rows = conn.execute(
                 select(threads).where(
-                    threads.c.triggerSource == phone,
+                    threads.c.triggerSource == uid,
                     threads.c.status == "active",
                     threads.c.trigger.isnot(None),
                 )
@@ -905,7 +914,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
                 matched_row = row
                 matched_trigger = t
         if matched_row is None:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 message="No reminder found to snooze. Say 'list reminders' to see yours.",
             )
@@ -923,19 +932,19 @@ async def alfred_execute(req: AlfredExecuteRequest):
             )
             conn.commit()
         title = matched_row.get("title") or matched_row.get("content", "")[:40]
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"Snoozed! Thread #{matched_row.get('shortId')} will remind you in {delay_minutes} minutes.",
         )
 
     # ── dismiss_thread ───────────────────────────────────────────────
     if req.intent == "dismiss_thread":
-        phone = req.whatsapp_id
+        uid = req.user_id
         ref = str(req.entities.get("short_id") or req.entities.get("ref") or "").strip().lstrip("#")
         with engine.connect() as conn:
             user_rows = conn.execute(
                 select(threads).where(
-                    threads.c.triggerSource == phone,
+                    threads.c.triggerSource == uid,
                     threads.c.status == "active",
                     threads.c.trigger.isnot(None),
                 )
@@ -955,7 +964,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
                 matched_row = row
                 matched_trigger = t
         if matched_row is None:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 message="No reminder found to dismiss.",
             )
@@ -969,7 +978,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
             )
             conn.commit()
         title = matched_row.get("title") or matched_row.get("content", "")[:40]
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"Got it — Thread #{matched_row.get('shortId')} won't bother you again.",
         )
@@ -978,19 +987,21 @@ async def alfred_execute(req: AlfredExecuteRequest):
     if req.intent == "add_thread":
         content = (req.entities.get("content") or "").strip()
         if not content:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA",
                 message="What would you like to save as a thread?",
             )
-        phone = req.whatsapp_id
+        uid = req.user_id
         thread_entities: dict = {"people": [], "places": [], "orgs": []}
         thread_title = ""
         category = "life"
+        intent_vector: dict = {"urgency": 0.5, "social_bond": 0.5, "goal_alignment": 0.5}
+        # One model call for title, category, names and the intent scores (the local model
+        # takes ~10 s a call, so two calls were too slow).
         try:
             from services.parser import get_client
-            client = get_client()
-            ent_resp = await client.chat.completions.create(
+            ent_resp = await get_client().chat.completions.create(
                 model="gpt-4o-mini",
                 messages=[
                     {
@@ -1003,75 +1014,53 @@ async def alfred_execute(req: AlfredExecuteRequest):
                             '- "people": array of person names explicitly mentioned\n'
                             '- "places": array of places explicitly mentioned\n'
                             '- "orgs": array of organizations explicitly mentioned\n'
+                            '- "urgency": 0.0-1.0, how time-sensitive\n'
+                            '- "social_bond": 0.0-1.0, how much it relates to relationships\n'
+                            '- "goal_alignment": 0.0-1.0, alignment with long-term family goals; default 0.5\n'
                             'Example: {"title": "王医生复诊血压正常", "category": "life", '
-                            '"people": ["王医生"], "places": [], "orgs": []}'
+                            '"people": ["王医生"], "places": [], "orgs": [], '
+                            '"urgency": 0.3, "social_bond": 0.4, "goal_alignment": 0.6}'
                         ),
                     },
                     {"role": "user", "content": content},
                 ],
                 response_format={"type": "json_object"},
-                max_tokens=150,
-                timeout=8.0,
+                max_tokens=200,
+                timeout=10.0,
             )
             extracted = json.loads(ent_resp.choices[0].message.content)
-            thread_entities = {
-                "people": extracted.get("people", []),
-                "places": extracted.get("places", []),
-                "orgs": extracted.get("orgs", []),
-            }
-            thread_title = (extracted.get("title") or "").strip()
-            raw_cat = (extracted.get("category") or "life").lower()
+
+            def _names(v):
+                return [str(x) for x in v if isinstance(x, (str, int))] if isinstance(v, list) else []
+
+            thread_entities = {k: _names(extracted.get(k)) for k in ("people", "places", "orgs")}
+            thread_title = str(extracted.get("title") or "").strip()
+            raw_cat = str(extracted.get("category") or "life").lower()
             if raw_cat in ("pro", "life", "emo", "routine"):
                 category = raw_cat
-        except Exception:
-            pass
-
-        intent_vector: dict = {"urgency": 0.5, "social_bond": 0.5, "goal_alignment": 0.5}
-        try:
-            from services.parser import get_client as _get_client
-            _iv_client = _get_client()
-            _iv_resp = await _iv_client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "Score this message on three dimensions (0.0-1.0 each), return JSON:\n"
-                            '{"urgency": float, "social_bond": float, "goal_alignment": float}\n'
-                            "urgency: how time-sensitive (0=not urgent, 1=very urgent)\n"
-                            "social_bond: how much it relates to relationships (0=none, 1=high)\n"
-                            "goal_alignment: alignment with long-term family goals (0=none, 1=high); default 0.5"
-                        ),
-                    },
-                    {"role": "user", "content": content},
-                ],
-                response_format={"type": "json_object"},
-                max_tokens=60,
-                timeout=5.0,
-            )
-            _iv_raw = json.loads(_iv_resp.choices[0].message.content)
-            intent_vector = {
-                k: max(0.0, min(1.0, float(_iv_raw.get(k, 0.5))))
-                for k in ("urgency", "social_bond", "goal_alignment")
-            }
+            for k in intent_vector:
+                try:
+                    intent_vector[k] = max(0.0, min(1.0, float(extracted.get(k, 0.5))))
+                except (TypeError, ValueError):
+                    pass
         except Exception:
             pass
 
         now = datetime.now(timezone.utc).isoformat()
         thread_id = str(uuid.uuid4())
         trigger = {"type": "none", "fire_at": None, "cron": None, "location": None, "ack_status": "pending", "ack_timeout_at": None}
-        acl = {"tier": "shared", "created_by": phone, "visible_to": []}
+        acl = {"tier": "shared", "created_by": uid, "visible_to": []}
         with engine.connect() as conn:
-            next_sid = _next_short_id(conn, phone)
+            next_sid = _next_short_id(conn, uid)
             conn.execute(insert(threads).values(
                 id=thread_id, shortId=next_sid,
                 title=thread_title or None, content=content,
                 category=category, tags=None,
                 entities=json.dumps(thread_entities),
-                triggerSource=phone,
+                triggerSource=uid, familyId=req.family_id,
                 trigger=json.dumps(trigger),
                 acl=json.dumps(acl),
-                snoozeCount=0, source="whatsapp",
+                snoozeCount=0, source=req.source,
                 status="active", createdAt=now, updatedAt=now,
             ))
             conn.commit()
@@ -1090,7 +1079,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
                     select(threads)
                     .where(
                         threads.c.status == "active",
-                        threads.c.triggerSource == phone,
+                        threads.c.triggerSource == uid,
                         threads.c.id != thread_id,
                     )
                     .order_by(threads.c.createdAt.desc())
@@ -1140,7 +1129,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
                     + "\n".join(history_lines)
                 )
 
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=reply,
             data={
@@ -1155,17 +1144,17 @@ async def alfred_execute(req: AlfredExecuteRequest):
 
     # ── list_threads ─────────────────────────────────────────────────
     if req.intent == "list_threads":
-        phone = req.whatsapp_id
+        uid = req.user_id
         limit = min(int(req.entities.get("limit") or 10), 20)
         with engine.connect() as conn:
             rows = conn.execute(
                 select(threads)
-                .where(threads.c.status == "active", threads.c.triggerSource == phone)
+                .where(threads.c.status == "active", threads.c.triggerSource == uid)
                 .order_by(threads.c.createdAt.desc())
                 .limit(limit)
             ).mappings().all()
         if not rows:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
                 message="You haven't recorded any threads yet.",
             )
@@ -1182,7 +1171,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
             sid_str = f"#{r.get('shortId')} " if r.get("shortId") else ""
             preview = r["content"][:55] + ("…" if len(r["content"]) > 55 else "")
             lines.append(f"  {sid_str}{preview} ({date_str})")
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"Your {len(rows)} thread(s):\n" + "\n".join(lines),
         )
@@ -1191,20 +1180,20 @@ async def alfred_execute(req: AlfredExecuteRequest):
     if req.intent == "search_threads":
         query = (req.entities.get("query") or req.entities.get("content") or "").strip()
         if not query:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA",
                 message="What would you like to search for in your threads?",
             )
-        phone = req.whatsapp_id
+        uid = req.user_id
         with engine.connect() as conn:
             rows = conn.execute(
                 select(threads)
-                .where(threads.c.status == "active", threads.c.triggerSource == phone)
+                .where(threads.c.status == "active", threads.c.triggerSource == uid)
                 .order_by(threads.c.createdAt.desc())
             ).mappings().all()
         if not rows:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
                 message="You have no threads to search.",
             )
@@ -1237,27 +1226,27 @@ async def alfred_execute(req: AlfredExecuteRequest):
                 answer = f"Found {len(matches)} matching thread(s):\n" + "\n".join(
                     f"- {r['content'][:80]}" for r in matches[:5]
                 )
-        return AlfredExecuteResponse(request_id=req.request_id, status="success", message=answer)
+        return HippoExecuteResponse(request_id=req.request_id, status="success", message=answer)
 
     # ── thread_get ───────────────────────────────────────────────────
     if req.intent == "thread_get":
         short_id = req.entities.get("short_id")
         if short_id is None:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 message="Which thread? Usage: /thread get #<id>",
             )
-        phone = req.whatsapp_id
+        uid = req.user_id
         with engine.connect() as conn:
             row = conn.execute(
                 select(threads).where(
                     threads.c.shortId == int(short_id),
-                    threads.c.triggerSource == phone,
+                    threads.c.triggerSource == uid,
                     threads.c.status == "active",
                 )
             ).mappings().first()
         if row is None:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 message=f"Thread #{short_id} not found.",
             )
@@ -1278,7 +1267,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
         msg = f"📝 Thread #{short_id} [{date_str}]\n{row['content']}"
         if ent_parts:
             msg += "\n🔑 " + " · ".join(ent_parts)
-        return AlfredExecuteResponse(request_id=req.request_id, status="success", message=msg)
+        return HippoExecuteResponse(request_id=req.request_id, status="success", message=msg)
 
     # ── thread_delete ────────────────────────────────────────────────
     if req.intent == "thread_delete":
@@ -1286,24 +1275,24 @@ async def alfred_execute(req: AlfredExecuteRequest):
         title_query = (req.entities.get("title") or "").strip().lower()
 
         if short_id is None and not title_query:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 message="Which thread? Say 'delete thread #<id>' or 'delete thread <name>'.",
             )
-        phone = req.whatsapp_id
+        uid = req.user_id
         row = None
         with engine.connect() as conn:
             if short_id is not None:
                 row = conn.execute(
                     select(threads).where(
                         threads.c.shortId == int(short_id),
-                        threads.c.triggerSource == phone,
+                        threads.c.triggerSource == uid,
                     )
                 ).mappings().first()
             else:
                 all_rows = conn.execute(
                     select(threads).where(
-                        threads.c.triggerSource == phone,
+                        threads.c.triggerSource == uid,
                         threads.c.status == "active",
                     )
                 ).mappings().all()
@@ -1314,14 +1303,14 @@ async def alfred_execute(req: AlfredExecuteRequest):
                 ), None)
         if row is None:
             ref = f"#{short_id}" if short_id is not None else repr(title_query)
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 message=f"Thread {ref} not found.",
             )
         display_sid = row.get("shortId", short_id)
         if not req.entities.get("confirmed"):
             preview = (row["content"] or "")[:80]
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA",
                 message=f"🗑 Delete Thread #{display_sid}?\n\"{preview}\"\n\nReply yes to confirm.",
@@ -1329,7 +1318,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
         with engine.connect() as conn:
             conn.execute(delete(threads).where(threads.c.id == row["id"]))
             conn.commit()
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"✅ Thread #{display_sid} deleted.",
         )
@@ -1339,17 +1328,17 @@ async def alfred_execute(req: AlfredExecuteRequest):
         thread_a = req.entities.get("thread_a")
         thread_b = req.entities.get("thread_b")
         if not thread_a or not thread_b:
-            return AlfredExecuteResponse(request_id=req.request_id, status="error", message="Usage: /link #<id_A> #<id_B>")
+            return HippoExecuteResponse(request_id=req.request_id, status="error", message="Usage: /link #<id_A> #<id_B>")
         if int(thread_a) == int(thread_b):
-            return AlfredExecuteResponse(request_id=req.request_id, status="error", message="Cannot link a thread to itself.")
-        phone = req.whatsapp_id
+            return HippoExecuteResponse(request_id=req.request_id, status="error", message="Cannot link a thread to itself.")
+        uid = req.user_id
         with engine.connect() as conn:
-            row_a = conn.execute(select(threads).where(threads.c.shortId == int(thread_a), threads.c.triggerSource == phone)).mappings().first()
-            row_b = conn.execute(select(threads).where(threads.c.shortId == int(thread_b), threads.c.triggerSource == phone)).mappings().first()
+            row_a = conn.execute(select(threads).where(threads.c.shortId == int(thread_a), threads.c.triggerSource == uid)).mappings().first()
+            row_b = conn.execute(select(threads).where(threads.c.shortId == int(thread_b), threads.c.triggerSource == uid)).mappings().first()
         if not row_a:
-            return AlfredExecuteResponse(request_id=req.request_id, status="error", message=f"Thread #{thread_a} not found.")
+            return HippoExecuteResponse(request_id=req.request_id, status="error", message=f"Thread #{thread_a} not found.")
         if not row_b:
-            return AlfredExecuteResponse(request_id=req.request_id, status="error", message=f"Thread #{thread_b} not found.")
+            return HippoExecuteResponse(request_id=req.request_id, status="error", message=f"Thread #{thread_b} not found.")
         with engine.connect() as conn:
             existing = conn.execute(select(thread_links).where(
                 ((thread_links.c.thread_id == row_a["id"]) & (thread_links.c.linked_thread_id == row_b["id"])) |
@@ -1360,11 +1349,11 @@ async def alfred_execute(req: AlfredExecuteRequest):
                     id=str(uuid.uuid4()),
                     thread_id=row_a["id"],
                     linked_thread_id=row_b["id"],
-                    created_by=phone,
+                    created_by=uid,
                     createdAt=datetime.now(timezone.utc).isoformat(),
                 ))
                 conn.commit()
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"🔗 Linked #{thread_a} and #{thread_b}.",
         )
@@ -1374,20 +1363,20 @@ async def alfred_execute(req: AlfredExecuteRequest):
         thread_a = req.entities.get("thread_a")
         thread_b = req.entities.get("thread_b")
         if not thread_a or not thread_b:
-            return AlfredExecuteResponse(request_id=req.request_id, status="error", message="Usage: /unlink #<id_A> #<id_B>")
-        phone = req.whatsapp_id
+            return HippoExecuteResponse(request_id=req.request_id, status="error", message="Usage: /unlink #<id_A> #<id_B>")
+        uid = req.user_id
         with engine.connect() as conn:
-            row_a = conn.execute(select(threads).where(threads.c.shortId == int(thread_a), threads.c.triggerSource == phone)).mappings().first()
-            row_b = conn.execute(select(threads).where(threads.c.shortId == int(thread_b), threads.c.triggerSource == phone)).mappings().first()
+            row_a = conn.execute(select(threads).where(threads.c.shortId == int(thread_a), threads.c.triggerSource == uid)).mappings().first()
+            row_b = conn.execute(select(threads).where(threads.c.shortId == int(thread_b), threads.c.triggerSource == uid)).mappings().first()
         if not row_a or not row_b:
-            return AlfredExecuteResponse(request_id=req.request_id, status="error", message="One or both threads not found.")
+            return HippoExecuteResponse(request_id=req.request_id, status="error", message="One or both threads not found.")
         with engine.connect() as conn:
             conn.execute(delete(thread_links).where(
                 ((thread_links.c.thread_id == row_a["id"]) & (thread_links.c.linked_thread_id == row_b["id"])) |
                 ((thread_links.c.thread_id == row_b["id"]) & (thread_links.c.linked_thread_id == row_a["id"]))
             ))
             conn.commit()
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"✂️ Link removed between #{thread_a} and #{thread_b}.",
         )
@@ -1396,14 +1385,14 @@ async def alfred_execute(req: AlfredExecuteRequest):
     if req.intent == "thread_links":
         short_id = req.entities.get("short_id")
         if not short_id:
-            return AlfredExecuteResponse(request_id=req.request_id, status="error", message="Usage: /thread links #<id>")
-        phone = req.whatsapp_id
+            return HippoExecuteResponse(request_id=req.request_id, status="error", message="Usage: /thread links #<id>")
+        uid = req.user_id
         with engine.connect() as conn:
             target = conn.execute(select(threads).where(
-                threads.c.shortId == int(short_id), threads.c.triggerSource == phone
+                threads.c.shortId == int(short_id), threads.c.triggerSource == uid
             )).mappings().first()
         if not target:
-            return AlfredExecuteResponse(request_id=req.request_id, status="error", message=f"Thread #{short_id} not found.")
+            return HippoExecuteResponse(request_id=req.request_id, status="error", message=f"Thread #{short_id} not found.")
         with engine.connect() as conn:
             lnks = conn.execute(select(thread_links).where(
                 (thread_links.c.thread_id == target["id"]) | (thread_links.c.linked_thread_id == target["id"])
@@ -1430,7 +1419,7 @@ async def alfred_execute(req: AlfredExecuteRequest):
         if my_ents:
             with engine.connect() as conn:
                 past = conn.execute(select(threads).where(
-                    threads.c.triggerSource == phone,
+                    threads.c.triggerSource == uid,
                     threads.c.id != target["id"],
                     threads.c.status == "active",
                 )).mappings().all()
@@ -1456,13 +1445,13 @@ async def alfred_execute(req: AlfredExecuteRequest):
             for sid, snip in entity_shorts[:5]:
                 lines.append(f"  #{sid}: {snip}")
         if not lines:
-            return AlfredExecuteResponse(request_id=req.request_id, status="success", message=f"Thread #{short_id} has no related threads.")
-        return AlfredExecuteResponse(
+            return HippoExecuteResponse(request_id=req.request_id, status="success", message=f"Thread #{short_id} has no related threads.")
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"Thread #{short_id} connections:\n" + "\n".join(lines),
         )
 
-    return AlfredExecuteResponse(
+    return HippoExecuteResponse(
         request_id=req.request_id, status="error",
         error_code="NOT_FOUND", message="Unknown intent",
     )

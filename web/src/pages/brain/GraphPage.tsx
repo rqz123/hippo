@@ -16,7 +16,7 @@ const EDGE_CORRECTED = "#9CA3AF";
 // Derive family_id from localStorage or fetch from gateway
 async function resolveFamilyId(): Promise<string> {
   try {
-    const raw = localStorage.getItem("alfred_user");
+    const raw = localStorage.getItem("hippo_user");
     if (raw) {
       const u = JSON.parse(raw) as Record<string, unknown>;
       if (u.family_id) return String(u.family_id);
@@ -25,12 +25,10 @@ async function resolveFamilyId(): Promise<string> {
 
   // Fallback: fetch first family from gateway
   const base = `${window.location.protocol}//${window.location.hostname}:8000`;
-  const token = localStorage.getItem("alfred_token");
-  const phone = localStorage.getItem("alfred_admin_phone");
+  const token = localStorage.getItem("hippo_token");
   const headers: Record<string, string> = {};
   if (token) headers["Authorization"] = `Bearer ${token}`;
-  if (phone) headers["X-Alfred-Phone"] = phone;
-  const res = await fetch(`${base}/api/alfred/families`, { headers });
+  const res = await fetch(`${base}/api/hippo/families`, { headers });
   if (res.ok) {
     const families = await res.json() as Array<{ id: string }>;
     if (families.length > 0) return families[0].id;
@@ -310,7 +308,7 @@ export default function GraphPage() {
             <div style={{ flex: 1, border: "1px solid #E5E7EB", borderRadius: 8, overflow: "hidden", background: "#F9FAFB", position: "relative" }}>
               {graphData && graphData.nodes.length === 0 ? (
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "#9CA3AF" }}>
-                  No nodes yet — send a WhatsApp thread or add an OurCents expense to see the graph populate.
+                  No nodes yet — send Hippo a thread on Telegram or add an OurCents expense to see the graph populate.
                 </div>
               ) : (
                 <svg ref={svgRef} width="100%" height="100%" style={{ minHeight: 460 }} />

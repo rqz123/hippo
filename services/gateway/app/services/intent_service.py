@@ -1,5 +1,5 @@
 """
-Intent detection for inbound WhatsApp messages.
+Intent detection for inbound messages (Telegram, Earshot voice).
 
 Primary path: LLM-based (gpt-4o-mini) with structured JSON output.
 Fallback: keyword matching (used when INTENT_OPENAI_API_KEY is absent or LLM call fails).
@@ -16,7 +16,7 @@ import logging
 import re
 from typing import Optional
 
-logger = logging.getLogger('alfred.intent')
+logger = logging.getLogger('hippo.intent')
 
 # \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
 # Keyword fallback (v1)
@@ -41,9 +41,12 @@ KEYWORD_MAP = [
     (['\u63d0\u9192\u5217\u8868', '\u6211\u7684\u63d0\u9192', '\u67e5\u770b\u63d0\u9192',
       '\u6709\u4ec0\u4e48\u63d0\u9192'],
      'list_reminders'),
+    # get_balance (English questions): before add_expense ("how much have I spent")
+    (['how much have i', 'how much did i', 'how much do i', 'my balance', "what's my balance"],
+     'get_balance'),
     # add_expense: spent/consumed/bought/paid/expense/bookkeeping/cost
     (['\u82b1\u4e86', '\u6d88\u8d39', '\u4e70\u4e86', '\u4ed8\u4e86', '\u652f\u51fa',
-      '\u8bb0\u8d26', '\u82b1\u8d39'],
+      '\u8bb0\u8d26', '\u82b1\u8d39', 'spent ', 'paid ', 'bought '],
      'add_expense'),
     # add_income: income/salary/received/credited/earned
     (['\u6536\u5165', '\u5de5\u8d44', '\u6536\u5230', '\u5165\u8d26', '\u8d5a\u4e86'],
@@ -235,6 +238,11 @@ def _extract_entities(text: str, intent: str) -> dict:
             m2 = re.search(r'提醒(\d+)', text)
         if m2:
             entities['title'] = m2.group(1)
+        else:  # by name: "cancel reminder quarterly_standup", "取消提醒 开会"
+            m3 = re.search(r'(?:取消|删除)\s*(?:提醒|提示)\s*(.+)|(?:cancel|delete|remove)\s+(?:reminder|alarm)\s+(.+)',
+                           text, re.IGNORECASE)
+            if m3:
+                entities['title'] = (m3.group(1) or m3.group(2)).strip()
 
     # snooze delay: extract minutes
     if intent == 'snooze_thread':
@@ -319,7 +327,7 @@ _INTENT_SCHEMA = {
 
 _SYSTEM_PROMPT = (
     "You are an intent classifier for a Chinese personal finance and reminder assistant "
-    "called Alfred. Classify the user's message into one of these intents:\n"
+    "called Hippo. Classify the user's message into one of these intents:\n"
     "- add_expense: user recorded a spending/purchase\n"
     "- add_income: user recorded receiving money\n"
     "- get_balance: user asks about account balance or remaining money\n"
@@ -398,24 +406,74 @@ _SYSTEM_PROMPT = (
 )
 
 
-def _llm_detect(text: str, api_key: str, model: str) -> Optional[dict]:
-    """Call OpenAI for intent classification. Returns None on any failure."""
+_AMOUNT_TEXT = re.compile(r'(\d+(?:[.,]\d+)?)\s*(k|K|千|万|w)?')
+_REMINDER_WORDS = ('提醒', '提示', '别忘', '闹钟', '叫我', 'remind', 'alarm', 'wake me', "don't forget", 'alert')
+_SPEND_WORDS = ('花', '买', '付', '消费', '支出', '记账', '块', '元', '¥', 'spent', 'spend', 'paid', 'pay ',
+                'bought', 'buy', 'cost', 'purchase', 'expense')
+_SCHEDULE_WORDS = ('日程', '安排', '日历', '有什么事', '要做什么', '提醒', 'schedule', 'calendar', 'agenda',
+                   "what's on", 'plans', 'reminder')
+_STR_FIELDS = ('title', 'content', 'query', 'category', 'currency', 'date', 'scope', 'period', 'time_hint')
+
+
+def _to_amount(value) -> Optional[float]:
+    """20, '20', '$20', '¥15.5', '8k', '3千' → a number; None when there is none."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    m = _AMOUNT_TEXT.search(str(value or ''))
+    if not m:
+        return None
+    n = float(m.group(1).replace(',', '.'))
+    unit = (m.group(2) or '').lower()
+    return n * (1000 if unit in ('k', '千') else 10000 if unit in ('万', 'w') else 1)
+
+
+def _clean_entities(entities: dict) -> dict:
+    """Entities with the types the skills expect (a small local model returns '20', 8, [..])."""
+    out = {}
+    for k, v in entities.items():
+        if v is None or v == '':
+            continue
+        if k == 'amount':
+            v = _to_amount(v)
+            if v is None:
+                continue
+        elif k in ('short_id', 'delay_minutes'):
+            try:
+                v = int(float(v))
+            except (TypeError, ValueError):
+                continue
+        elif k in _STR_FIELDS:
+            v = str(v).strip() if not isinstance(v, (list, dict)) else None
+            if not v:
+                continue
+        out[k] = v
+    return out
+
+
+def _plausible(intent: str, text: str) -> str:
+    """Check a model's intent against the words of the message (rules first, the model for
+    the gap): a reminder needs a reminder word, money intents need a number."""
+    t = text.lower()
+    if intent == 'add_reminder' and not any(w in t for w in _REMINDER_WORDS):
+        return 'add_thread' if len(t.strip()) >= 8 else 'none'  # "yes" is not a note
+    if intent == 'get_schedule' and not any(w in t for w in _SCHEDULE_WORDS):
+        return 'none'
+    if intent in ('add_expense', 'add_income', 'set_budget') and not re.search(r'\d|[一二两三四五六七八九十百千万]', t):
+        return 'none'
+    if intent == 'add_expense' and not any(w in t for w in _SPEND_WORDS):
+        return 'add_thread'  # money mentioned, nothing spent ("he quoted $8k")
+    return intent
+
+
+def _llm_detect(text: str) -> Optional[dict]:
+    """Intent classification with the configured AI (local Qwen or cloud). None on any failure."""
+    from app.services import ai_client
     try:
-        from openai import OpenAI
-        client = OpenAI(api_key=api_key)
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": text},
-            ],
-            response_format={
-                "type": "json_schema",
-                "json_schema": _INTENT_SCHEMA,
-            },
-            timeout=10.0,
+        content = ai_client.chat(
+            [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": text}],
+            json_schema=_INTENT_SCHEMA, max_tokens=200, temperature=0.0, timeout=10.0,
         )
-        result = json.loads(response.choices[0].message.content)
+        result = json.loads(content)
     except Exception as exc:
         logger.warning('LLM intent detection failed, falling back to keywords: %s', exc)
         return None
@@ -427,9 +485,15 @@ def _llm_detect(text: str, api_key: str, model: str) -> Optional[dict]:
         return None
     if intent not in VALID_INTENTS:
         return None
+    checked = _plausible(intent, text)
+    if checked != intent:
+        logger.info('Model said %s for %r; the words say %s', intent, text[:40], checked)
+        if checked == 'none':
+            return None
+        return {'intent': checked, 'entities': _extract_entities(text.lower(), checked)}
 
     raw_entities = result.get('entities', {})
-    entities = {k: v for k, v in raw_entities.items() if v is not None}
+    entities = _clean_entities(raw_entities if isinstance(raw_entities, dict) else {})
 
     logger.debug('LLM intent=%s confidence=%.2f entities=%s', intent, confidence, entities)
     return {'intent': intent, 'entities': entities}
@@ -453,15 +517,33 @@ _DELETE_THREAD_PREFIXES = (
 )
 
 
+def ai_mode() -> str:
+    from app.services import ai_client
+    try:
+        return ai_client.mode("chat")
+    except Exception:
+        return "cloud"
+
+
 def detect_intent(text: str) -> Optional[dict]:
     """
     Detect intent from message text.
 
-    Tries LLM first (if INTENT_OPENAI_API_KEY is configured), then falls back
-    to keyword matching.
+    Rules first (keywords; the same idea as reminder times: exact, fast, and the small
+    local model gets them wrong), the AI only for messages the rules do not recognise.
+    A reminder carries the whole message as ``text`` so Thread's time rules see all of it.
 
     Returns {'intent': str, 'entities': dict} or None.
     """
+    result = _detect(text)
+    if result is not None:
+        result['entities'] = _clean_entities(result.get('entities') or {})
+        if result['intent'] == 'add_reminder':
+            result['entities'].setdefault('text', text.strip())
+    return result
+
+
+def _detect(text: str) -> Optional[dict]:
     # Explicit add_thread trigger words at the start of the message bypass the LLM.
     # "记一下：明天要交水电费" must always be add_thread — the user stated it explicitly.
     # LLM would see the amount/category and misclassify it as add_expense.
@@ -471,16 +553,14 @@ def detect_intent(text: str) -> Optional[dict]:
     if any(t_lower.startswith(p) for p in _DELETE_THREAD_PREFIXES):
         return _keyword_detect(text)
 
+    by_rules = _keyword_detect(text)
+    if by_rules is not None:
+        return by_rules
+
     from app.core.config import get_settings
-    settings = get_settings()
-
-    if settings.intent_openai_api_key:
-        result = _llm_detect(text, settings.intent_openai_api_key, settings.intent_openai_model)
-        if result is not None:
-            return result
-        # Fall through to keyword on LLM failure
-
-    return _keyword_detect(text)
+    if get_settings().chat_api_key or ai_mode() == "local":
+        return _llm_detect(text)
+    return None
 
 
 def extract_entities(text: str, intent: str) -> dict:
@@ -505,12 +585,10 @@ def is_affirmative(text: str) -> bool:
     from app.core.config import get_settings
     settings = get_settings()
 
-    if settings.intent_openai_api_key:
+    if settings.chat_api_key or ai_mode() == "local":
         try:
-            from openai import OpenAI
-            client = OpenAI(api_key=settings.intent_openai_api_key)
-            response = client.chat.completions.create(
-                model=settings.intent_openai_model,
+            from app.services import ai_client
+            answer = ai_client.chat(
                 messages=[
                     {
                         "role": "system",
@@ -525,10 +603,10 @@ def is_affirmative(text: str) -> bool:
                     },
                     {"role": "user", "content": text},
                 ],
-                max_tokens=3,
+                max_tokens=3, temperature=0.0,
                 timeout=5.0,
             )
-            return response.choices[0].message.content.strip().lower().startswith("yes")
+            return answer.strip().lower().startswith("yes")
         except Exception as exc:
             logger.warning("is_affirmative LLM call failed: %s", exc)
 

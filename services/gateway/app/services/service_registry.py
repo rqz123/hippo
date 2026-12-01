@@ -10,7 +10,7 @@ import yaml
 
 from app.core.config import get_settings
 
-logger = logging.getLogger('alfred.registry')
+logger = logging.getLogger('hippo.registry')
 
 
 class ServiceRegistry:
@@ -21,8 +21,8 @@ class ServiceRegistry:
             cfg_path = Path(env_path)
         else:
             docker_path = Path('/config/services.yaml')
-            # Local dev: __file__ is .../alfred-platform/services/gateway/app/services/service_registry.py
-            # parents[4] = alfred-platform repo root
+            # Local dev: __file__ is .../hippo/services/gateway/app/services/service_registry.py
+            # parents[4] = hippo repo root
             parents = Path(__file__).parents
             repo_path = parents[4] / 'config' / 'services.yaml' if len(parents) > 4 else Path('/nonexistent')
             cfg_path = docker_path if docker_path.exists() else repo_path

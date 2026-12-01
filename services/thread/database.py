@@ -12,7 +12,7 @@ logger = logging.getLogger("thread")
 
 DATABASE_URL = (
     os.environ.get("THREAD_DATABASE_URL", "")
-    or os.environ.get("NUDGE_DATABASE_URL", "sqlite:////data/nudge.db")
+    or "sqlite:///../../data/thread.db"
 )
 
 engine = create_engine(
@@ -32,10 +32,11 @@ threads = Table(
     Column("category", String, nullable=True),     # pro | life | emo | routine
     Column("tags", JSON, nullable=True),
     Column("entities", JSON, nullable=True),       # {"people": [], "places": [], "orgs": []}
-    Column("triggerSource", String, nullable=True),
+    Column("triggerSource", String, nullable=True),   # Hippo user id (owner)
+    Column("familyId", String, nullable=True),
     Column("trigger", Text, nullable=True),        # JSON: {type, fire_at, cron, location, ack_status, ack_timeout_at}
     Column("snoozeCount", Integer, nullable=True, default=0),
-    Column("source", String, nullable=True),       # whatsapp | web | voice | geofence
+    Column("source", String, nullable=True),       # telegram | web | voice | geofence
     Column("priority", String, nullable=True),     # high | normal | low
     Column("locationTag", String, nullable=True),
     Column("status", String, nullable=False, default="active"),  # active | sleeping | archived
@@ -50,7 +51,7 @@ thread_links = Table(
     Column("id", String, primary_key=True),
     Column("thread_id", String, nullable=False),
     Column("linked_thread_id", String, nullable=False),
-    Column("created_by", String, nullable=True),   # phone
+    Column("created_by", String, nullable=True),   # user id
     Column("createdAt", String, nullable=False),
 )
 
@@ -168,7 +169,8 @@ def create_tables():
                 ('category',    'ALTER TABLE threads ADD COLUMN "category" TEXT DEFAULT "life"'),
                 ('trigger',     'ALTER TABLE threads ADD COLUMN "trigger" TEXT'),
                 ('snoozeCount', 'ALTER TABLE threads ADD COLUMN "snoozeCount" INTEGER DEFAULT 0'),
-                ('source',      'ALTER TABLE threads ADD COLUMN "source" TEXT DEFAULT "whatsapp"'),
+                ('source',      'ALTER TABLE threads ADD COLUMN "source" TEXT DEFAULT "telegram"'),
+                ('familyId',    'ALTER TABLE threads ADD COLUMN "familyId" TEXT'),
                 ('priority',    'ALTER TABLE threads ADD COLUMN "priority" TEXT'),
                 ('locationTag', 'ALTER TABLE threads ADD COLUMN "locationTag" TEXT'),
                 ('acl',         'ALTER TABLE threads ADD COLUMN "acl" TEXT'),

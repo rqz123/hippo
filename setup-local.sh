@@ -5,7 +5,7 @@ set -e
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
 
-echo "Setting up Alfred Platform for local (non-Docker) development..."
+echo "Setting up Hippo Platform locally..."
 echo ""
 
 # ── Gateway ───────────────────────────────────────────────────────────────────
@@ -37,18 +37,12 @@ python3 -m venv .venv
 echo "      done."
 
 # ── Brain ─────────────────────────────────────────────────────────────────────
-echo "[4/5] Brain..."
+echo "[4/4] Brain..."
 cd "$REPO/services/brain"
 rm -rf .venv
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt
-echo "      done."
-
-# ── Bridge (Node.js) ──────────────────────────────────────────────────────────
-echo "[5/5] Bridge (npm install)..."
-cd "$REPO/bridge"
-npm install
 echo "      done."
 
 # ── Frontend ──────────────────────────────────────────────────────────────────

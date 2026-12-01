@@ -151,7 +151,7 @@ export function TodayTriggers({ threads, onRefresh }: Props) {
       <div style={{ color: "#6b7280", fontSize: 14, padding: "24px 0" }}>
         <p style={{ margin: 0 }}>No upcoming reminders in the next 24 hours.</p>
         <p style={{ margin: "6px 0 0", fontSize: 12, color: "#9ca3af" }}>
-          Say "remind me tomorrow at 9am" via WhatsApp to add one.
+          Say "remind me tomorrow at 9am" to Hippo on Telegram to add one.
         </p>
       </div>
     );

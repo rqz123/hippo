@@ -1,0 +1,20 @@
+# Part of hippo.target — installed by scripts/install-autostart.sh. Paths assume ~/projects/hippo.
+[Unit]
+Description=Hippo gateway (Telegram, Earshot, web admin)
+# Earshot first: it loads its model onto the GPU at boot and needs the memory then.
+After=network-online.target earshot-headless.service
+PartOf=hippo.target
+
+[Service]
+WorkingDirectory=%h/projects/hippo/services/gateway
+EnvironmentFile=%h/projects/hippo/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/projects/hippo/services/gateway/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
+# The web admin's Logs page and status.sh read .logs/<service>.log
+StandardOutput=truncate:%h/projects/hippo/.logs/gateway.log
+StandardError=inherit
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=hippo.target

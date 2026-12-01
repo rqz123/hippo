@@ -176,7 +176,7 @@ export function ThreadList({ threads, onRefresh }: Props) {
       <div style={styles.empty}>
         <p style={{ margin: 0 }}>No threads yet.</p>
         <p style={{ margin: "6px 0 0", fontSize: 12, color: "#9ca3af" }}>
-          Send Alfred a WhatsApp message like "thread: bought blood pressure pills"
+          Send Hippo a Telegram message like "thread: bought blood pressure pills"
           to save a thread.
         </p>
       </div>

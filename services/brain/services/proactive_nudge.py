@@ -23,24 +23,24 @@ _NUDGE_LEVEL = 1   # L1: lightweight memory recall
 
 
 def _thread_headers() -> dict:
-    return {"X-Alfred-API-Key": get_settings().thread_api_key}
+    return {"X-Hippo-API-Key": get_settings().thread_api_key}
 
 
-def _get_idle_threads(user_phone: str) -> list[dict]:
-    """Return active threads for user_phone that haven't been updated in the past 7 days."""
+def _get_idle_threads(user_id: str) -> list[dict]:
+    """Return active threads for user_id that haven't been updated in the past 7 days."""
     settings = get_settings()
     cutoff = (datetime.now(timezone.utc) - timedelta(days=_RECALL_IDLE_DAYS)).isoformat()
     try:
         r = httpx.get(
-            f"{settings.thread_url}/alfred/threads",
-            params={"user_phone": user_phone},
+            f"{settings.thread_url}/hippo/threads",
+            params={"user_id": user_id},
             headers=_thread_headers(),
             timeout=5.0,
         )
         r.raise_for_status()
         all_threads = r.json()
     except Exception as exc:
-        logger.warning("Failed to fetch threads for %s: %s", user_phone, exc)
+        logger.warning("Failed to fetch threads for %s: %s", user_id, exc)
         return []
 
     return [
@@ -49,7 +49,7 @@ def _get_idle_threads(user_phone: str) -> list[dict]:
     ]
 
 
-def _already_nudged_today(family_id: str, user_phone: str) -> bool:
+def _already_nudged_today(family_id: str, user_id: str) -> bool:
     """Return True if a proactive nudge was already sent today for this user."""
     today_start = datetime.now(timezone.utc).replace(
         hour=0, minute=0, second=0, microsecond=0
@@ -59,7 +59,7 @@ def _already_nudged_today(family_id: str, user_phone: str) -> bool:
             count = conn.execute(
                 select(func.count()).where(
                     nudge_log.c.family_id == family_id,
-                    nudge_log.c.user_id == user_phone,
+                    nudge_log.c.user_id == user_id,
                     nudge_log.c.level == _NUDGE_LEVEL,
                     nudge_log.c.sent_at >= today_start,
                 )
@@ -70,18 +70,18 @@ def _already_nudged_today(family_id: str, user_phone: str) -> bool:
         return False
 
 
-def _push(user_phone: str, message: str) -> bool:
+def _push(user_id: str, message: str) -> bool:
     settings = get_settings()
     try:
         r = httpx.post(
             f"{settings.gateway_url}/api/internal/push",
-            json={"user_phone": user_phone, "message": message, "source_service": "brain"},
-            headers={"X-Alfred-API-Key": settings.alfred_internal_key},
+            json={"user_id": user_id, "message": message, "source_service": "brain"},
+            headers={"X-Hippo-API-Key": settings.hippo_internal_key},
             timeout=10.0,
         )
         return r.status_code == 204
     except Exception as exc:
-        logger.warning("Push failed for %s: %s", user_phone, exc)
+        logger.warning("Push failed for %s: %s", user_id, exc)
         return False
 
 
@@ -94,13 +94,13 @@ def _build_recall_message(thread: dict) -> str:
     return f"Checking in on something you noted a while back:\n{preview}"
 
 
-def run_proactive_nudge(family_id: str, user_phone: str) -> None:
+def run_proactive_nudge(family_id: str, user_id: str) -> None:
     """Daily task: send at most one L1 recall nudge per user for idle threads."""
-    if _already_nudged_today(family_id, user_phone):
-        logger.debug("Proactive nudge already sent today for %s", user_phone)
+    if _already_nudged_today(family_id, user_id):
+        logger.debug("Proactive nudge already sent today for %s", user_id)
         return
 
-    idle_threads = _get_idle_threads(user_phone)
+    idle_threads = _get_idle_threads(user_id)
     if not idle_threads:
         return
 
@@ -108,29 +108,29 @@ def run_proactive_nudge(family_id: str, user_phone: str) -> None:
     idle_threads.sort(key=lambda t: t.get("updatedAt") or t.get("createdAt") or "")
     thread = idle_threads[0]
 
-    verdict = arbitrate(family_id=family_id, user_id=user_phone, level=_NUDGE_LEVEL)
+    verdict = arbitrate(family_id=family_id, user_id=user_id, level=_NUDGE_LEVEL)
     if verdict != "APPROVED":
-        logger.info("Proactive nudge deferred for %s (arbiter: %s)", user_phone, verdict)
+        logger.info("Proactive nudge deferred for %s (arbiter: %s)", user_id, verdict)
         return
 
     message = _build_recall_message(thread)
-    success = _push(user_phone, message)
+    success = _push(user_id, message)
     if success:
         logger.info(
             "Proactive recall nudge sent to %s for thread %s",
-            user_phone,
+            user_id,
             thread.get("id"),
         )
     else:
-        logger.warning("Proactive nudge push failed for %s", user_phone)
+        logger.warning("Proactive nudge push failed for %s", user_id)
 
 
 def _discover_users() -> list[tuple[str, str]]:
-    """Return all known (family_id, user_phone) pairs from persona_profiles."""
+    """Return all known (family_id, user_id) pairs from persona_profiles."""
     try:
         with engine.connect() as conn:
             rows = conn.execute(
-                select(persona_profiles.c.family_id, persona_profiles.c.user_phone)
+                select(persona_profiles.c.family_id, persona_profiles.c.user_id)
                 .where(persona_profiles.c.family_id.isnot(None))
             ).all()
         return [(r[0], r[1]) for r in rows if r[0] and r[1]]
@@ -145,10 +145,10 @@ def run_proactive_nudge_all() -> None:
     if not users:
         logger.debug("No known users for proactive nudge scan")
         return
-    for family_id, user_phone in users:
+    for family_id, user_id in users:
         try:
-            run_proactive_nudge(family_id, user_phone)
+            run_proactive_nudge(family_id, user_id)
         except Exception as exc:
             logger.warning(
-                "Proactive nudge error for %s/%s: %s", family_id, user_phone, exc
+                "Proactive nudge error for %s/%s: %s", family_id, user_id, exc
             )

@@ -1,0 +1,20 @@
+# Part of hippo.target — installed by scripts/install-autostart.sh. Paths assume ~/projects/hippo.
+[Unit]
+Description=Hippo Thread (notes, reminders)
+# Earshot first: it loads its model onto the GPU at boot and needs the memory then.
+After=network-online.target earshot-headless.service
+PartOf=hippo.target
+
+[Service]
+WorkingDirectory=%h/projects/hippo/services/thread
+EnvironmentFile=%h/projects/hippo/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/projects/hippo/services/thread/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8002
+# The web admin's Logs page and status.sh read .logs/<service>.log
+StandardOutput=truncate:%h/projects/hippo/.logs/thread.log
+StandardError=inherit
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=hippo.target

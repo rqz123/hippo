@@ -40,7 +40,7 @@ export default function WeavingsPanel({ weavings, familyId, onUpdate }: Props) {
   if (!weavings.length) {
     return (
       <div style={{ padding: "1.5rem", color: "#9CA3AF", fontSize: "0.9rem", textAlign: "center" }}>
-        No weavings yet. Send a WhatsApp message and add an expense to see a golden thread appear.
+        No weavings yet. Send Hippo a thread on Telegram and add an expense to see a golden thread appear.
       </div>
     );
   }

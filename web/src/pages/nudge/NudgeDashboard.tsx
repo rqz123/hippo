@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { listReminders, listThreads, deleteReminder } from "../../lib/api/nudge";
-import { listPhoneBindings } from "../../lib/api/ourcents";
+import { UserPicker, useSelectedUser } from "./UserPicker";
 import { ReminderSection } from "./ReminderList";
 import { ThreadList } from "./ThreadList";
 import { TodayTriggers } from "./TodayTriggers";
@@ -23,11 +22,10 @@ type Tab = "today" | "reminders" | "threads";
 export default function NudgeDashboard() {
   const [tab, setTab] = useState<Tab>("today");
   const [period, setPeriod] = useState<Period>("7d");
-  const [reminders, setReminders] = useState<Reminder[]>([]);
-  const [threads, setThreads] = useState<Thread[]>([]);
+  const [allReminders, setReminders] = useState<Reminder[]>([]);
+  const [allThreads, setThreads] = useState<Thread[]>([]);
   const [loading, setLoading] = useState(true);
-  const [hasPhone, setHasPhone] = useState<boolean | null>(null);
-  const navigate = useNavigate();
+  const { users, userId, setUserId } = useSelectedUser({ allowAll: true });
 
   function loadReminders() {
     listReminders().then(setReminders).catch(() => {});
@@ -42,10 +40,11 @@ export default function NudgeDashboard() {
       .then(([r, n]) => { setReminders(r); setThreads(n); })
       .catch(() => {})
       .finally(() => setLoading(false));
-    listPhoneBindings()
-      .then((b) => setHasPhone(b.length > 0))
-      .catch(() => setHasPhone(null));
   }, []);
+
+  // Scope to the selected Hippo user (triggerSource = usr_...); "" = all users.
+  const reminders = userId ? allReminders.filter((r) => r.triggerSource === userId) : allReminders;
+  const threads = userId ? allThreads.filter((t) => t.triggerSource === userId) : allThreads;
 
   // Reminder sections
   const awaitingReminders = reminders
@@ -89,9 +88,12 @@ export default function NudgeDashboard() {
   return (
     <div style={{ padding: "1.5rem" }}>
       <div style={{ maxWidth: 700 }}>
-        <div style={{ marginBottom: "1.25rem" }}>
-          <h2 style={{ margin: 0 }}>Nudge</h2>
-          <p style={{ margin: "4px 0 0", color: "#6b7280", fontSize: 14 }}>Reminders & threads</p>
+        <div style={{ marginBottom: "1.25rem", display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <h2 style={{ margin: 0 }}>Threads</h2>
+            <p style={{ margin: "4px 0 0", color: "#6b7280", fontSize: 14 }}>Reminders & threads</p>
+          </div>
+          <UserPicker users={users} value={userId} onChange={setUserId} allowAll />
         </div>
 
         {/* Tabs */}
@@ -122,22 +124,6 @@ export default function NudgeDashboard() {
             </button>
           ))}
         </div>
-
-        {hasPhone === false && tab === "reminders" && (
-          <div style={{
-            background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: 8,
-            padding: "10px 14px", fontSize: 13, color: "#92400e", marginBottom: "1.5rem",
-            display: "flex", justifyContent: "space-between", alignItems: "center",
-          }}>
-            <span>⚠ No phone number linked — reminders will fire but alerts won't be sent.</span>
-            <button
-              onClick={() => navigate("/settings")}
-              style={{ marginLeft: 12, padding: "3px 10px", fontSize: 12, borderRadius: 4, border: "1px solid #f59e0b", background: "#fef3c7", cursor: "pointer", color: "#92400e" }}
-            >
-              Go to Settings
-            </button>
-          </div>
-        )}
 
         {loading ? (
           <p style={{ color: "#9ca3af", fontSize: 14 }}>Loading…</p>

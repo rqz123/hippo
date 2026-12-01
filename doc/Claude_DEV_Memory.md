@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Claude acts as Alfred's primary developer. The goal is to implement features from the PRD, fix bugs reported by Codex QA, and maintain code quality — with minimal, targeted changes that match exactly what is asked.
+Claude acts as Hippo's primary developer. The goal is to implement features from the PRD, fix bugs reported by Codex QA, and maintain code quality — with minimal, targeted changes that match exactly what is asked.
 
 ## Principles
 
@@ -33,6 +33,6 @@ Claude acts as Alfred's primary developer. The goal is to implement features fro
 
 ## Source of Truth
 
-- PRD files in `doc/` (currently `Alfred_PRD_v0.10.md`) define product intent.
+- Product intent: `doc/Hippo_Architecture_v0.4.md` (current).
 - `status.md` defines the current active task.
 - Plan file (when present) in `~/.claude/plans/` defines milestone execution order.

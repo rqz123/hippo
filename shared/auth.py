@@ -1,5 +1,5 @@
 """
-Shared authentication utilities for the Alfred platform.
+Shared authentication utilities for the Hippo platform.
 
 All three services use the same SECRET_KEY so tokens issued by any service
 are verifiable by any other service.

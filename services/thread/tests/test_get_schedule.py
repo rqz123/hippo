@@ -19,7 +19,7 @@ import pytest
 # Add nudge service root to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from routers.nudge import _day_utc_bounds, _fmt_utc_time
+from routers.thread import _day_utc_bounds, _fmt_utc_time
 
 
 # ─────────────────────────────────────────────────────
@@ -73,11 +73,10 @@ def test_fmt_utc_time_invalid_returns_original():
 # ─────────────────────────────────────────────────────
 
 def _make_req(intent, entities=None):
-    from routers.nudge import AlfredExecuteRequest
-    return AlfredExecuteRequest(
+    from routers.thread import HippoExecuteRequest
+    return HippoExecuteRequest(
         request_id="test-req-001",
         user_id="user1",
-        whatsapp_id="+8613800000000",
         intent=intent,
         entities=entities or {},
         timestamp="2026-04-13T08:00:00Z",
@@ -99,10 +98,10 @@ async def test_get_schedule_empty():
     mock_conn.__exit__ = MagicMock(return_value=False)
     mock_conn.execute.return_value.mappings.return_value.all.return_value = []
 
-    with patch("routers.nudge.engine") as mock_engine:
+    with patch("routers.thread.engine") as mock_engine:
         mock_engine.connect.return_value = mock_conn
-        from routers.nudge import alfred_execute
-        resp = await alfred_execute(req)
+        from routers.thread import hippo_execute
+        resp = await hippo_execute(req)
 
     assert resp.status == "success"
     assert "no reminders" in resp.message.lower()
@@ -125,10 +124,10 @@ async def test_get_schedule_with_reminders():
     mock_conn.__exit__ = MagicMock(return_value=False)
     mock_conn.execute.return_value.mappings.return_value.all.return_value = rows
 
-    with patch("routers.nudge.engine") as mock_engine:
+    with patch("routers.thread.engine") as mock_engine:
         mock_engine.connect.return_value = mock_conn
-        from routers.nudge import alfred_execute
-        resp = await alfred_execute(req)
+        from routers.thread import hippo_execute
+        resp = await hippo_execute(req)
 
     assert resp.status == "success"
     assert "Today" in resp.message
@@ -146,10 +145,10 @@ async def test_get_schedule_tomorrow():
     mock_conn.__exit__ = MagicMock(return_value=False)
     mock_conn.execute.return_value.mappings.return_value.all.return_value = []
 
-    with patch("routers.nudge.engine") as mock_engine:
+    with patch("routers.thread.engine") as mock_engine:
         mock_engine.connect.return_value = mock_conn
-        from routers.nudge import alfred_execute
-        resp = await alfred_execute(req)
+        from routers.thread import hippo_execute
+        resp = await hippo_execute(req)
 
     assert resp.status == "success"
     assert "tomorrow" in resp.message.lower()
@@ -166,10 +165,10 @@ async def test_get_schedule_does_not_create_reminder():
     mock_conn.__exit__ = MagicMock(return_value=False)
     mock_conn.execute.return_value.mappings.return_value.all.return_value = []
 
-    with patch("routers.nudge.engine") as mock_engine:
+    with patch("routers.thread.engine") as mock_engine:
         mock_engine.connect.return_value = mock_conn
-        from routers.nudge import alfred_execute
-        await alfred_execute(req)
+        from routers.thread import hippo_execute
+        await hippo_execute(req)
 
     # Ensure execute was called exactly once (the SELECT), not twice (SELECT + INSERT)
     assert mock_conn.execute.call_count == 1

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
-const SERVICES = ["gateway", "ourcents", "nudge", "bridge", "frontend"] as const;
+const SERVICES = ["gateway", "ourcents", "thread", "brain"] as const;
 type Service = typeof SERVICES[number];
 
 export default function LogsPage() {
-  const alfredToken = localStorage.getItem("alfred_token");
+  const hippoToken = localStorage.getItem("hippo_token");
   const [active, setActive] = useState<Service>("gateway");
   const [lines, setLines] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -13,12 +13,12 @@ export default function LogsPage() {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   async function fetchLogs(service: Service, silent = false) {
-    if (!alfredToken) return;
+    if (!hippoToken) return;
     if (!silent) setLoading(true);
     setError("");
     try {
       const res = await fetch(`/api/logs/${service}?lines=300`, {
-        headers: { Authorization: `Bearer ${alfredToken}` },
+        headers: { Authorization: `Bearer ${hippoToken}` },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -40,7 +40,7 @@ export default function LogsPage() {
     if (autoScroll) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [lines, autoScroll]);
 
-  if (!alfredToken) {
+  if (!hippoToken) {
     return <p style={{ padding: "1.5rem", color: "#94a3b8" }}>Admin access required.</p>;
   }
 

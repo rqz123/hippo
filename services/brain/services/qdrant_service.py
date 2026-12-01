@@ -1,4 +1,5 @@
 import logging
+import threading
 import uuid
 from typing import Any
 
@@ -7,8 +8,24 @@ from config import get_settings
 logger = logging.getLogger("brain.qdrant")
 
 _client = None
-_VECTOR_SIZE = 1536
+_VECTOR_SIZE = 1536  # cloud (OpenAI); the local model's size: embedding_service.DIMENSIONS
 _COLLECTIONS = ("threads_all", "ourcents_expenses")
+_MODES = ("cloud", "local")
+
+
+def collection(base: str, mode: str) -> str:
+    """Vectors of different embedding models cannot be compared, so every mode has its own
+    collections. Cloud keeps the original names (existing data), local adds "_local"."""
+    return base if mode == "cloud" else f"{base}_{mode}"
+
+
+def _mode(mode: str | None) -> str:
+    """The given mode, or the current AI setting (which also starts a pending re-index)."""
+    if mode is None:
+        from services import embedding_service
+        mode = embedding_service.mode()
+        reindex_in_background(mode)
+    return mode
 
 # Per-category cosine similarity thresholds for cross-category Weaving search
 CATEGORY_THRESHOLDS: dict[str, float] = {
@@ -88,15 +105,17 @@ def ensure_collections() -> None:
             logger.info("Migration threads_life → threads_all complete")
             existing = {c.name for c in client.get_collections().collections}
 
-        for name in _COLLECTIONS:
+        from services.embedding_service import DIMENSIONS
+        for mode, base in ((m, b) for m in _MODES for b in _COLLECTIONS):
+            name = collection(base, mode)
             if name not in existing:
                 client.create_collection(
                     collection_name=name,
-                    vectors_config=VectorParams(size=_VECTOR_SIZE, distance=Distance.COSINE),
+                    vectors_config=VectorParams(size=DIMENSIONS[mode], distance=Distance.COSINE),
                 )
                 client.create_payload_index(name, "family_id", PayloadSchemaType.KEYWORD)
                 client.create_payload_index(name, "lock_status", PayloadSchemaType.KEYWORD)
-                if name == "threads_all":
+                if base == "threads_all":
                     client.create_payload_index(name, "category", PayloadSchemaType.KEYWORD)
                     client.create_payload_index(name, "acl_tier", PayloadSchemaType.KEYWORD)
                 logger.info("Created Qdrant collection: %s", name)
@@ -115,12 +134,14 @@ def upsert_thread(
     thread_id: str,
     embedding: list[float],
     payload: dict[str, Any],
+    mode: str | None = None,
 ) -> None:
     if not get_settings().qdrant_enabled:
         return
     from qdrant_client.models import PointStruct
     try:
         client = _get_client()
+        mode = _mode(mode)
         point_id = _stable_uuid(thread_id)
         full_payload = {
             **payload,
@@ -130,7 +151,7 @@ def upsert_thread(
             "lock_status": "ready",
         }
         client.upsert(
-            "threads_all",
+            collection("threads_all", mode),
             points=[PointStruct(id=point_id, vector=embedding, payload=full_payload)],
         )
     except Exception as exc:
@@ -142,12 +163,14 @@ def upsert_expense(
     expense_id: str,
     embedding: list[float],
     payload: dict[str, Any],
+    mode: str | None = None,
 ) -> None:
     if not get_settings().qdrant_enabled:
         return
     from qdrant_client.models import PointStruct
     try:
         client = _get_client()
+        mode = _mode(mode)
         point_id = _stable_uuid(expense_id)
         full_payload = {
             **payload,
@@ -156,7 +179,7 @@ def upsert_expense(
             "lock_status": "ready",
         }
         client.upsert(
-            "ourcents_expenses",
+            collection("ourcents_expenses", mode),
             points=[PointStruct(id=point_id, vector=embedding, payload=full_payload)],
         )
     except Exception as exc:
@@ -169,6 +192,7 @@ def find_similar_threads(
     top_k: int = 50,
     exclude_thread_id: str | None = None,
     cross_user: bool = True,
+    mode: str | None = None,
 ) -> list[Any]:
     """Return similar threads from threads_all for Weaving detection.
 
@@ -189,7 +213,7 @@ def find_similar_threads(
                 FieldCondition(key="acl_tier", match=MatchExcept(**{"except": ["user_private"]}))
             )
         result = client.query_points(
-            "threads_all",
+            collection("threads_all", _mode(mode)),
             query=thread_embedding,
             query_filter=Filter(must=must_conditions),
             limit=top_k,
@@ -210,6 +234,7 @@ def find_similar_expenses(
     thread_embedding: list[float],
     top_k: int = 5,
     score_threshold: float = 0.68,
+    mode: str | None = None,
 ) -> list[Any]:
     """Return Qdrant results above score_threshold for the given family."""
     if not get_settings().qdrant_enabled:
@@ -218,7 +243,7 @@ def find_similar_expenses(
     try:
         client = _get_client()
         result = client.query_points(
-            "ourcents_expenses",
+            collection("ourcents_expenses", _mode(mode)),
             query=thread_embedding,
             query_filter=Filter(
                 must=[
@@ -244,9 +269,10 @@ def get_graph_nodes(family_id: str) -> list[dict]:
     nodes = []
     try:
         client = _get_client()
-        for collection, default_type in (("threads_all", "thread"), ("ourcents_expenses", "expense")):
+        mode = _mode(None)
+        for base, default_type in (("threads_all", "thread"), ("ourcents_expenses", "expense")):
             results, _ = client.scroll(
-                collection,
+                collection(base, mode),
                 scroll_filter=Filter(
                     must=[
                         FieldCondition(key="family_id", match=MatchValue(value=family_id)),
@@ -268,3 +294,70 @@ def get_graph_nodes(family_id: str) -> list[dict]:
 def _stable_uuid(source_id: str) -> str:
     """Derive a deterministic UUID from a string ID."""
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, source_id))
+
+
+# ── Re-index after the embedding setting changed ─────────────────────────────
+
+_reindexed: set[str] = set()
+_reindex_lock = threading.Lock()
+
+
+def _point_text(base: str, payload: dict) -> str:
+    if base == "threads_all":
+        return payload.get("content") or ""
+    return " ".join(filter(None, [payload.get("merchant_name"), payload.get("category"),
+                                  str(payload.get("amount") or "")])).strip()
+
+
+def reindex(mode: str) -> int:
+    """Copy every memory point missing from ``mode``'s collections over from the other
+    mode's, re-embedding its stored text with ``mode``'s model. Returns points added."""
+    from qdrant_client.models import PointStruct
+    from services import embedding_service
+    client = _get_client()
+    added = 0
+    for base in _COLLECTIONS:
+        target = collection(base, mode)
+        for other in (m for m in _MODES if m != mode):
+            offset = None
+            while True:
+                points, offset = client.scroll(collection(base, other), limit=64, offset=offset,
+                                               with_payload=True, with_vectors=False)
+                have = {str(p.id) for p in client.retrieve(target, ids=[p.id for p in points])} if points else set()
+                new = []
+                for p in points:
+                    text = _point_text(base, p.payload or {})
+                    if str(p.id) in have or not text:
+                        continue
+                    vec = embedding_service.embed(text, mode)
+                    if vec is None:
+                        raise RuntimeError(f"{mode} embedding unavailable")
+                    new.append(PointStruct(id=p.id, vector=vec, payload=p.payload))
+                if new:
+                    client.upsert(target, points=new)
+                    added += len(new)
+                if offset is None:
+                    break
+    return added
+
+
+def reindex_in_background(mode: str) -> None:
+    """Once per process and mode: bring ``mode``'s collections up to date (a no-op when
+    nothing is missing). A failed run is retried on the next call."""
+    if mode in _reindexed or not get_settings().qdrant_enabled:
+        return
+    if not _reindex_lock.acquire(blocking=False):
+        return
+
+    def run():
+        try:
+            n = reindex(mode)
+            _reindexed.add(mode)
+            if n:
+                logger.info("Re-indexed %d memory point(s) for %s embeddings", n, mode)
+        except Exception as exc:
+            logger.warning("Re-index for %s embeddings failed (retried later): %s", mode, exc)
+        finally:
+            _reindex_lock.release()
+
+    threading.Thread(target=run, daemon=True, name=f"reindex-{mode}").start()

@@ -3,13 +3,13 @@ import type { ParseResponse, Reminder, ReminderCreate, Thread } from "../types/n
 const THREAD_BASE = `${window.location.protocol}//${window.location.hostname}:8002`;
 
 function getAuthHeaders(): Record<string, string> {
-  const token = localStorage.getItem("alfred_token");
+  const token = localStorage.getItem("hippo_token");
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 function clearSessionAndRedirect() {
-  localStorage.removeItem("alfred_token");
-  localStorage.removeItem("alfred_user");
+  localStorage.removeItem("hippo_token");
+  localStorage.removeItem("hippo_user");
   localStorage.removeItem("ourcents_token");
   window.location.href = "/login";
 }
@@ -63,14 +63,22 @@ export function deleteReminder(id: string): Promise<void> {
   return request<void>(`/api/thread/reminders/${id}`, { method: "DELETE" });
 }
 
-export function listThreads(): Promise<Thread[]> {
-  return request<Thread[]>("/api/thread/threads");
+/**
+ * List threads. With `userId`, only threads owned by that Hippo user
+ * (triggerSource === usr_...) are returned (filtered client-side; the
+ * per-user /hippo/threads endpoint is service-key only).
+ */
+export function listThreads(userId?: string): Promise<Thread[]> {
+  return request<Thread[]>("/api/thread/threads").then((all) =>
+    userId ? all.filter((t) => t.triggerSource === userId) : all
+  );
 }
 
-export function createThread(content: string, tags?: string[]): Promise<Thread> {
+/** Create a thread owned by an Hippo user (triggerSource = usr_...). */
+export function createThread(content: string, userId: string, tags?: string[]): Promise<Thread> {
   return request<Thread>("/api/thread/threads", {
     method: "POST",
-    body: JSON.stringify({ content, tags }),
+    body: JSON.stringify({ content, tags, triggerSource: userId }),
   });
 }
 
@@ -90,8 +98,8 @@ export function dismissThread(id: string): Promise<{ ok: boolean }> {
 }
 
 /** Fetch threads whose trigger fires within the next 24 hours. */
-export function listTodayTriggers(): Promise<Thread[]> {
-  return listThreads().then((threads) => {
+export function listTodayTriggers(userId?: string): Promise<Thread[]> {
+  return listThreads(userId).then((threads) => {
     const now = Date.now();
     const cutoff = now + 24 * 60 * 60 * 1000;
     return threads.filter((t) => {

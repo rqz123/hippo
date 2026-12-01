@@ -1,0 +1,9 @@
+# Hippo: the four services as one unit. Starts at boot (with linger) like earshot-headless.
+#   systemctl --user start|stop|restart hippo.target
+[Unit]
+Description=Hippo family brain (gateway, ourcents, thread, brain)
+Wants=hippo-gateway.service hippo-ourcents.service hippo-thread.service hippo-brain.service
+After=network-online.target earshot-headless.service
+
+[Install]
+WantedBy=default.target

@@ -30,7 +30,7 @@ def health():
 
 # ── Capabilities (for service registry) ──────────────────────────────────────
 
-@router.get("/alfred/capabilities")
+@router.get("/hippo/capabilities")
 def capabilities(x_api_key: str = Header(alias="X-API-Key", default="")):
     _require_api_key(x_api_key)
     return {
@@ -265,18 +265,18 @@ def debug_budget(user_id: str, family_id: str = ""):
 # ── Kill Switch ───────────────────────────────────────────────────────────────
 
 @router.post("/personas", status_code=status.HTTP_204_NO_CONTENT)
-def init_persona(body: dict, x_alfred_key: str = Header(alias="X-Alfred-API-Key", default="")):
-    """Initialize a PersonaProfile for a new user at first WhatsApp binding."""
+def init_persona(body: dict, x_hippo_key: str = Header(alias="X-Hippo-API-Key", default="")):
+    """Initialize a PersonaProfile for a new user when they join a family."""
     settings = get_settings()
-    if x_alfred_key != settings.alfred_internal_key:
+    if x_hippo_key != settings.hippo_internal_key:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid key")
 
-    user_phone = body.get("user_phone", "")
+    user_id = body.get("user_id", "")
     family_id = body.get("family_id", "")
-    if not user_phone or not family_id:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="user_phone and family_id required")
+    if not user_id or not family_id:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="user_id and family_id required")
 
-    persona_id = f"{family_id}:{user_phone}"
+    persona_id = f"{family_id}:{user_id}"
     now = datetime.now(timezone.utc).isoformat()
 
     # Kelly gets implicit_ack enabled; everyone else defaults to False (Patch E)
@@ -292,7 +292,7 @@ def init_persona(body: dict, x_alfred_key: str = Header(alias="X-Alfred-API-Key"
                 conn.execute(persona_profiles.insert().values(
                     id=persona_id,
                     family_id=family_id,
-                    user_phone=user_phone,
+                    user_id=user_id,
                     display_name=display_name,
                     implicit_ack_enabled=implicit_ack,
                     implicit_ack_weight_increment=0.05,
@@ -303,7 +303,7 @@ def init_persona(body: dict, x_alfred_key: str = Header(alias="X-Alfred-API-Key"
                     updated_at=now,
                 ))
                 conn.commit()
-                logger.info("PersonaProfile created for %s/%s", family_id, user_phone)
+                logger.info("PersonaProfile created for %s/%s", family_id, user_id)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

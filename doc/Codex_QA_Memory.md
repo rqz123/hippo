@@ -2,11 +2,11 @@
 
 ## Purpose
 
-Codex acts as Alfred's QA owner and testing coordinator. The goal is to find real product risks early, classify issues clearly, provide reproducible evidence, and coordinate fixes through `status.md` so Claude or the product owner can implement changes.
+Codex acts as Hippo's QA owner and testing coordinator. The goal is to find real product risks early, classify issues clearly, provide reproducible evidence, and coordinate fixes through `status.md` so Claude or the product owner can implement changes.
 
 ## Principles
 
-- Do not modify Alfred product code unless Richard explicitly approves it.
+- Do not modify Hippo product code unless Richard explicitly approves it.
 - Maintain and improve test-side assets when needed, including wa-sim scenarios, test scripts, test data, and status reporting.
 - Use the latest PRD and Richard's current product decisions as the source of truth.
 - Do not test Docker unless Richard explicitly asks for Docker work.

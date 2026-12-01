@@ -1,6 +1,12 @@
 import logging
 import os
+import sys
 from contextlib import asynccontextmanager
+
+# Monorepo root, for the shared package (shared/local_ai.py)
+_monorepo_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+if _monorepo_root not in sys.path:
+    sys.path.insert(0, _monorepo_root)
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI
@@ -44,7 +50,7 @@ async def lifespan(_app: FastAPI):
         logger.warning("Startup misfire check failed (non-fatal): %s", exc)
 
     # Register periodic workers
-    _scheduler.add_job(run_trigger_monitor, "interval", seconds=60, id="trigger_monitor")
+    _scheduler.add_job(run_trigger_monitor, "interval", seconds=15, id="trigger_monitor")
     _scheduler.add_job(scan_awaiting_timeouts, "interval", seconds=60, id="awaiting_timeouts")
     _scheduler.add_job(run_proactive_nudge_all, "cron", hour=9, minute=0, id="proactive_nudge")
     _scheduler.add_job(update_geofence_heartbeat, "interval", seconds=300, id="geofence_heartbeat")

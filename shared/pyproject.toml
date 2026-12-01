@@ -1,7 +1,7 @@
 [project]
-name = "alfred-shared"
+name = "hippo-shared"
 version = "0.1.0"
-description = "Shared auth and config utilities for the Alfred platform"
+description = "Shared auth and config utilities for the Hippo platform"
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0,<1.0.0",
@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [tool.setuptools]
-py-modules = ["auth", "config"]
+py-modules = ["auth", "config", "local_ai", "idle_model"]
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]

@@ -11,117 +11,71 @@ from sqlmodel import Session
 
 from app.db.session import engine
 
-logger = logging.getLogger("alfred.onboarding")
+logger = logging.getLogger("hippo.onboarding")
 
 # Seconds between consecutive onboarding steps for a natural feel
 _STEP_GAP = 2
 
 _STEP1 = """\
-嘿 {user_name} 👋 我是 Thread。
-{admin_name} 把我安在这里，说你是他们家的生活大导演——
-但导演也有需要人帮着盯场的时候对吧？
+Hi {user_name} 👋 I'm Hippo.
+{admin_name} set me up here and says you direct a lot of your family's life —
+but even a director needs someone to keep an eye on things, right?
 
-我不是来催你干活的，就是帮你把散掉的线索缝一缝。
-不管是随口一说，还是要记下来的事，都告诉我就好。
+I'm not here to nag you. I just help tie loose threads together.
+Whether it's a passing thought or something to remember, just tell me.
 
-你希望我平时说话，是像个能懂你情绪的朋友，
-还是干干净净说重点就好？"""
+Would you like me to talk like a friend who gets how you feel,
+or keep it short and to the point?"""
 
 _STEP2 = """\
-如果一件事你一直没动，
-你更想我帮你把它拆成小步子，
-还是先给你找个奖励来撑着走？"""
+When something keeps sitting untouched,
+would you rather I break it into small steps,
+or find you a little reward to keep you going?"""
 
 _STEP3 = """\
-最近有什么特别想去的地方，或者想看的电影吗？
-随口说一两个就好。
-下次当你动能不足的时候，我好有个理由来帮你换换心情 😊"""
+Is there a place you've wanted to go lately, or a movie you'd like to see?
+One or two is plenty.
+Next time you're low on energy, I'll have a reason to cheer you up 😊"""
 
 _STEP4 = """\
-对了，还有件事先说清楚——
-你看到聊天框顶部那个小心形了吗？
-点一下，我就隐身了。不通知 {admin_name}，不留痕迹。
+One more thing, to be clear:
+what you tell me is yours alone — {admin_name} can't see your private threads.
+If you'd like me to talk less, just say so.
 
-你是这里的主人，我只是那根帮你缝线索的线 🪡"""
+You're in charge here; I'm just the thread that ties things together 🪡"""
 
 _T1H = """\
-{user_name}，试试发给我一件最近一直搁着的事——
-随便什么都行，哪怕只是一句话。
-我马上帮你把它挂到图谱上 🗺️"""
+{user_name}, try sending me something that's been sitting on your list —
+anything at all, even a single sentence.
+I'll put it on your map right away 🗺️"""
 
 _T8H = """\
-我刚才悄悄做了一件事 🪡
-你发给我的几条线索，我发现它们之间有些微妙的联系。
-下次你来的时候，我来给你讲讲。"""
+I quietly did something just now 🪡
+A few of the threads you sent me seem to be connected.
+Next time you drop by, I'll tell you about it."""
 
 
-def _send_proactive(user_phone: str, body: str) -> None:
-    """Send a proactive message to a user, finding an active bridge session."""
-    from app.core.config import get_settings
-    from app.services.bridge_service import list_bridge_sessions, send_text_via_bridge
-    from app.repositories.chat_repository import create_or_get_contact, get_or_create_conversation
-    from app.repositories.connection_repository import list_connections
-    from app.models.chat import WhatsAppConnection, Message
-    from datetime import datetime, timezone
-
-    settings = get_settings()
+def _send_proactive(user_id: str, body: str) -> None:
+    """Send an onboarding message to the user's text channels (not spoken on Earshot)."""
+    from app.channels.base import Outbound
+    from app.services.delivery_service import deliver_to_user
 
     try:
         with Session(engine) as session:
-            contact = create_or_get_contact(session, user_phone, display_name=None)
-            conv = get_or_create_conversation(session, contact)
-
-            provider_message_id: str | None = None
-
-            if settings.whatsapp_mode == "bridge":
-                conn_record = session.get(WhatsAppConnection, conv.connection_id) if conv.connection_id else None
-                if conn_record is None:
-                    live = {s["id"]: s for s in list_bridge_sessions()}
-                    conn_record = next(
-                        (
-                            session.get(WhatsAppConnection, c.id)
-                            for c in list_connections(session)
-                            if live.get(c.bridge_session_id, {}).get("status") == "connected"
-                        ),
-                        None,
-                    )
-                if conn_record:
-                    provider_message_id = send_text_via_bridge(
-                        conn_record.bridge_session_id, contact.phone_number, body
-                    )
-                else:
-                    logger.warning("Onboarding send skipped — no active bridge connection for %s", user_phone)
-                    return
-            else:
-                from app.services.dispatch_service import _send_cloud_reply
-                _send_cloud_reply(contact.phone_number, body, settings)
-
-            msg = Message(
-                conversation_id=conv.id,
-                provider_message_id=provider_message_id,
-                direction="outbound",
-                message_type="text",
-                body=body,
-                delivery_status="sent" if provider_message_id else "queued",
-            )
-            session.add(msg)
-            conv.updated_at = datetime.now(timezone.utc)
-            session.add(conv)
-            session.commit()
-
+            deliver_to_user(session, user_id, Outbound(body, kind="system", by="system"), exclude=("earshot",))
     except Exception as exc:
-        logger.error("Onboarding proactive send failed for %s: %s", user_phone, exc)
+        logger.error("Onboarding proactive send failed for %s: %s", user_id, exc)
 
 
 def _send_steps(
-    user_phone: str,
+    user_id: str,
     user_name: str,
     admin_name: str,
     weaving_hook_id: str | None,
 ) -> None:
     """Send the 4 cold-start steps synchronously with small gaps.
 
-    Entry Hook (if present) is appended immediately after Step 1 per PRD 8.2 T+0 尾部.
+    Entry Hook (if present) is appended immediately after Step 1 per PRD 8.2 (end of T+0).
     """
     steps = [
         _STEP1.format(user_name=user_name, admin_name=admin_name),
@@ -130,14 +84,14 @@ def _send_steps(
         _STEP4.format(admin_name=admin_name),
     ]
     for i, step in enumerate(steps):
-        _send_proactive(user_phone, step)
+        _send_proactive(user_id, step)
         time.sleep(_STEP_GAP)
         if i == 0 and weaving_hook_id:
-            _send_entry_hook(user_phone, admin_name, weaving_hook_id)
+            _send_entry_hook(user_id, admin_name, weaving_hook_id)
             time.sleep(_STEP_GAP)
 
 
-def _send_entry_hook(user_phone: str, admin_name: str, weaving_hook_id: str) -> None:
+def _send_entry_hook(user_id: str, admin_name: str, weaving_hook_id: str) -> None:
     """Fetch the Entry Hook Weaving from Brain and deliver it after Step 1."""
     try:
         from app.core.config import get_settings
@@ -155,10 +109,10 @@ def _send_entry_hook(user_phone: str, admin_name: str, weaving_hook_id: str) -> 
         weaving = resp.json()
         summary = weaving.get("summary") or weaving.get("content") or ""
         if summary:
-            hook_msg = f"{admin_name} 想让你第一眼看到这个…\n\n{summary} 🪡"
-            _send_proactive(user_phone, hook_msg)
+            hook_msg = f"{admin_name} wanted you to see this first…\n\n{summary} 🪡"
+            _send_proactive(user_id, hook_msg)
     except Exception as exc:
-        logger.error("Entry hook send failed for %s: %s", user_phone, exc)
+        logger.error("Entry hook send failed for %s: %s", user_id, exc)
 
 
 def _schedule(delay_seconds: float, fn, *args) -> None:
@@ -168,7 +122,7 @@ def _schedule(delay_seconds: float, fn, *args) -> None:
 
 
 def run_onboarding(
-    user_phone: str,
+    user_id: str,
     user_name: str,
     admin_name: str,
     weaving_hook_id: str | None = None,
@@ -177,15 +131,15 @@ def run_onboarding(
 
     Sends Steps 1–4 immediately, then schedules T+1h and T+8h follow-ups.
     """
-    logger.info("Starting onboarding for %s (%s)", user_name, user_phone)
+    logger.info("Starting onboarding for %s (%s)", user_name, user_id)
 
     # T+0: cold-start script
-    _send_steps(user_phone, user_name, admin_name, weaving_hook_id)
+    _send_steps(user_id, user_name, admin_name, weaving_hook_id)
 
     t1h_msg = _T1H.format(user_name=user_name)
     t8h_msg = _T8H
 
-    _schedule(3600, _send_proactive, user_phone, t1h_msg)   # T+1h
-    _schedule(28800, _send_proactive, user_phone, t8h_msg)  # T+8h
+    _schedule(3600, _send_proactive, user_id, t1h_msg)   # T+1h
+    _schedule(28800, _send_proactive, user_id, t8h_msg)  # T+8h
 
     logger.info("Onboarding steps sent for %s; T+1h and T+8h scheduled", user_name)

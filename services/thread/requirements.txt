@@ -7,3 +7,4 @@ croniter>=2.0.5
 pytz>=2024.1
 python-jose[cryptography]>=3.3.0
 pydantic-settings>=2.8.0
+httpx>=0.27.0

@@ -1,8 +1,9 @@
-import { useEffect, useReducer, useState } from "react";
+import { useReducer } from "react";
 import { NudgeInput } from "./NudgeInput";
 import { ParsePreview } from "./ParsePreview";
 import { parseReminder, saveReminder } from "../../lib/api/nudge";
-import { listPhoneBindings } from "../../lib/api/ourcents";
+import { userLabel } from "../../lib/api/gateway";
+import { UserPicker, useSelectedUser } from "./UserPicker";
 import type { ParseResponse, Reminder, ReminderCreate } from "../../lib/types/nudge";
 
 type Phase = "idle" | "parsing" | "confirming" | "saving" | "done" | "error";
@@ -36,13 +37,7 @@ function reducer(state: State, action: Action): State {
 
 export default function NudgeSetReminder() {
   const [state, dispatch] = useReducer(reducer, { phase: "idle", parseResult: null, lastSaved: null, error: null });
-  const [boundPhone, setBoundPhone] = useState<string | null>(null);
-
-  useEffect(() => {
-    listPhoneBindings()
-      .then((bindings) => { if (bindings.length > 0) setBoundPhone(bindings[0].phone); })
-      .catch(() => {});
-  }, []);
+  const { users, userId, setUserId, user } = useSelectedUser({ allowAll: false });
 
   async function handleParse(input: string, timezone: string) {
     dispatch({ type: "PARSE_START" });
@@ -55,7 +50,7 @@ export default function NudgeSetReminder() {
   async function handleSave(data: ReminderCreate) {
     dispatch({ type: "SAVE_START" });
     try {
-      const payload = boundPhone ? { ...data, triggerSource: boundPhone } : data;
+      const payload = userId ? { ...data, triggerSource: userId } : data;
       const saved = await saveReminder(payload);
       dispatch({ type: "SAVE_SUCCESS", payload: saved });
     } catch (e) { dispatch({ type: "PARSE_ERROR", payload: String(e) }); }
@@ -68,8 +63,11 @@ export default function NudgeSetReminder() {
           <h2 style={{ margin: 0 }}>Set Reminder</h2>
           <p style={{ margin: "4px 0 0", color: "#6b7280", fontSize: 14 }}>
             Create a reminder in natural language
-            {boundPhone && <span style={{ marginLeft: 8, color: "#6366f1" }}>· alerts → {boundPhone}</span>}
+            {user && <span style={{ marginLeft: 8, color: "#6366f1" }}>· alerts → {userLabel(user)}</span>}
           </p>
+          <div style={{ marginTop: 10 }}>
+            <UserPicker users={users} value={userId} onChange={setUserId} />
+          </div>
         </div>
 
         <NudgeInput onParse={handleParse} loading={state.phase === "parsing"} />

@@ -1,335 +1,170 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  AlfredUser,
-  WaConnection,
-  alfredResolve,
-  alfredUsers,
-  fetchConnections,
-  createConnection,
-  restartConnection,
-  deleteConnection,
-} from "../lib/api/gateway";
+import { Fragment, useEffect, useState } from "react";
+import { AIMode, AIOverview, EarshotState, HippoOverview, ChannelStatus, aiSettings, fetchOverview } from "../lib/api/gateway";
 
 export default function SettingsPage() {
-  const alfredToken = localStorage.getItem("alfred_token");
-  const isAdmin = !!alfredToken;
+  const isAdmin = !!localStorage.getItem("hippo_token");
+  const [overview, setOverview] = useState<HippoOverview | null>(null);
+  const [ai, setAi] = useState<AIOverview | null>(null);
+  const [saving, setSaving] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  // ── My Account (Alfred) ────────────────────────────────────
-  const [alfredPhone, setAlfredPhone] = useState(localStorage.getItem("alfred_admin_phone") ?? "");
-  const [phoneInput, setPhoneInput] = useState("");
-  const [phoneMsg, setPhoneMsg] = useState("");
-  const [phoneErr, setPhoneErr] = useState("");
-  const [linkingPhone, setLinkingPhone] = useState(false);
-  const [alfredMe, setAlfredMe] = useState<AlfredUser | null>(null);
-  const [editName, setEditName] = useState("");
-  const [savingName, setSavingName] = useState(false);
-  const [nameMsg, setNameMsg] = useState("");
-
-  async function loadAlfredAccount(phone: string) {
+  async function load() {
+    setLoading(true);
+    setError("");
     try {
-      const resolved = await alfredResolve(phone);
-      if (!resolved) { setAlfredMe(null); return; }
-      const user: AlfredUser = { ...resolved, id: resolved.user_id };
-      setAlfredMe(user);
-      setEditName(user.display_name ?? "");
-    } catch { /* not yet bootstrapped */ }
-  }
-
-  useEffect(() => {
-    if (alfredPhone) loadAlfredAccount(alfredPhone);
-  }, [alfredPhone]);
-
-  async function handleLinkPhone(e: React.FormEvent) {
-    e.preventDefault();
-    setLinkingPhone(true);
-    setPhoneMsg(""); setPhoneErr("");
-    try {
-      const resolved = await alfredResolve(phoneInput.trim());
-      if (!resolved) {
-        setPhoneErr("Phone not found — ask an admin to add it first via the Admin Panel.");
-        return;
-      }
-      const phone = phoneInput.trim();
-      localStorage.setItem("alfred_admin_phone", phone);
-      const raw = localStorage.getItem("alfred_user");
-      const username = raw ? JSON.parse(raw).username : null;
-      if (username) localStorage.setItem(`alfred_phone_${username}`, phone);
-      setAlfredPhone(phone);
-      setPhoneInput("");
-      setPhoneMsg("Phone linked!");
+      const [o, a] = await Promise.all([fetchOverview(), aiSettings.get()]);
+      setOverview(o);
+      setAi(a);
     } catch (e: unknown) {
-      setPhoneErr(e instanceof Error ? e.message : "Failed to verify phone");
+      setError(e instanceof Error ? e.message : "Failed to load channel status");
     } finally {
-      setLinkingPhone(false);
-    }
-  }
-
-  async function handleSaveName(e: React.FormEvent) {
-    e.preventDefault();
-    if (!alfredPhone) return;
-    setSavingName(true); setNameMsg("");
-    try {
-      await alfredUsers.update(alfredPhone, alfredPhone, { display_name: editName });
-      setNameMsg("Saved.");
-      loadAlfredAccount(alfredPhone);
-    } catch (e: unknown) {
-      setNameMsg(e instanceof Error ? e.message : "Failed to save");
-    } finally {
-      setSavingName(false);
-    }
-  }
-
-  // ── Alfred Bot ─────────────────────────────────────────────
-  const [conn, setConn] = useState<WaConnection | null | undefined>(undefined);
-  const [connError, setConnError] = useState("");
-  const [connWorking, setConnWorking] = useState(false);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  function stopPoll() {
-    if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
-  }
-
-  async function loadConn() {
-    if (!alfredToken) return;
-    try {
-      const list = await fetchConnections(alfredToken);
-      setConn(list.length > 0 ? list[0] : null);
-      if (list[0]?.status === "connected") stopPoll();
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Failed to load bot status.";
-      const isAuth = msg.toLowerCase().includes("401") || msg.toLowerCase().includes("unauthorized") || msg.toLowerCase().includes("invalid token");
-      setConnError(isAuth ? "Session expired — please sign out and sign in again." : msg);
-      setConn(null);
+      setLoading(false);
     }
   }
 
   useEffect(() => {
     if (!isAdmin) return;
-    loadConn();
-    return stopPoll;
+    void load();
+    const t = setInterval(() => { aiSettings.get().then(setAi).catch(() => {}); }, 5000);  // Earshot changes live
+    return () => clearInterval(t);
   }, []);
 
-  async function handleSetupBot() {
-    if (!alfredToken) return;
-    setConnWorking(true);
-    setConnError("");
+  async function setMode(feature: string, mode: AIMode) {
+    setSaving(feature);
+    setError("");
     try {
-      await createConnection(alfredToken, "Alfred Bot");
-      await loadConn();
-      stopPoll();
-      pollRef.current = setInterval(loadConn, 3000);
+      setAi(await aiSettings.set(feature, mode));
     } catch (e: unknown) {
-      setConnError(e instanceof Error ? e.message : "Failed to create connection.");
+      setError(e instanceof Error ? e.message : "Failed to save");
     } finally {
-      setConnWorking(false);
+      setSaving("");
     }
   }
 
-  async function handleReconnect() {
-    if (!alfredToken || !conn) return;
-    setConnWorking(true);
-    setConnError("");
-    try {
-      // Restart reinitializes the Bridge client without wiping the auth profile,
-      // so an already-linked WhatsApp device reconnects automatically.
-      await restartConnection(alfredToken, conn.id);
-      await loadConn();
-      stopPoll();
-      pollRef.current = setInterval(loadConn, 3000);
-    } catch (e: unknown) {
-      setConnError(e instanceof Error ? e.message : "Failed to reconnect.");
-      await loadConn();
-    } finally {
-      setConnWorking(false);
-    }
-  }
+  const devices = Object.entries(ai?.earshot_devices ?? {});
 
-  async function handleDisconnect() {
-    if (!alfredToken || !conn) return;
-    if (!confirm("Forget this WhatsApp linked device? Alfred will lose its pairing and you will need to scan a new QR code to reconnect.")) return;
-    setConnWorking(true);
-    setConnError("");
-    try {
-      await deleteConnection(alfredToken, conn.id);
-      setConn(null);
-      stopPoll();
-    } catch (e: unknown) {
-      setConnError(e instanceof Error ? e.message : "Failed to disconnect.");
-    } finally {
-      setConnWorking(false);
-    }
-  }
+  const telegram = overview?.channels.telegram;
+  const earshot = overview?.channels.earshot;
+  const botUsername = telegram?.username ?? overview?.bot_username ?? null;
 
   return (
     <div style={{ padding: "1.5rem", maxWidth: 620 }}>
-      <h2 style={{ marginTop: 0 }}>Settings</h2>
+      <h2 style={{ marginTop: 0 }}>Channels & AI</h2>
 
-      {/* ── My Account ──────────────────────────────────────── */}
       <section style={sectionStyle}>
-        <h3 style={{ marginTop: 0 }}>My Account</h3>
-        {!alfredPhone ? (
-          <>
-            <p style={{ color: "#64748b", fontSize: "0.9rem", marginTop: 0 }}>
-              Enter your WhatsApp number to link your account.
-            </p>
-            <form onSubmit={handleLinkPhone} style={{ display: "flex", gap: "0.5rem" }}>
-              <input
-                type="tel"
-                value={phoneInput}
-                onChange={(e) => setPhoneInput(e.target.value)}
-                placeholder="+14081234567"
-                style={inputStyle}
-                required
-              />
-              <button type="submit" disabled={linkingPhone} style={btnStyle}>
-                {linkingPhone ? "Verifying…" : "Link"}
-              </button>
-            </form>
-            {phoneMsg && <p style={{ color: "#16a34a", fontSize: "0.875rem", margin: "0.5rem 0 0" }}>{phoneMsg}</p>}
-            {phoneErr && <p style={{ color: "#dc2626", fontSize: "0.875rem", margin: "0.5rem 0 0" }}>{phoneErr}</p>}
-          </>
-        ) : alfredMe ? (
-          <>
-            <div style={{ display: "flex", gap: "1.5rem", marginBottom: "1rem", flexWrap: "wrap" }}>
-              <div>
-                <div style={{ fontSize: "0.75rem", color: "#94a3b8", marginBottom: 2 }}>Phone</div>
-                <code style={codeStyle}>{alfredMe.phone}</code>
-              </div>
-              <div>
-                <div style={{ fontSize: "0.75rem", color: "#94a3b8", marginBottom: 2 }}>Role</div>
-                <span style={{
-                  display: "inline-block", padding: "0.1rem 0.5rem", borderRadius: 3, fontSize: "0.8rem",
-                  background: alfredMe.role === "admin" ? "#e0e7ff" : "#f1f5f9",
-                  color: alfredMe.role === "admin" ? "#4338ca" : "#475569",
-                  fontWeight: alfredMe.role === "admin" ? 600 : 400,
-                }}>{alfredMe.role}</span>
-              </div>
-            </div>
-            <form onSubmit={handleSaveName} style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-              <label style={{ fontSize: "0.875rem", color: "#475569", whiteSpace: "nowrap" }}>Display name</label>
-              <input
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                style={{ ...inputStyle, flex: 1 }}
-                placeholder="Your name"
-              />
-              <button type="submit" disabled={savingName} style={btnStyle}>
-                {savingName ? "Saving…" : "Save"}
-              </button>
-            </form>
-            {nameMsg && <p style={{ color: "#16a34a", fontSize: "0.875rem", margin: "0.5rem 0 0" }}>{nameMsg}</p>}
-            <button
-              style={{ marginTop: "1rem", background: "none", border: "none", color: "#94a3b8", fontSize: "0.8rem", cursor: "pointer", padding: 0 }}
-              onClick={() => {
-                localStorage.removeItem("alfred_admin_phone");
-                const raw = localStorage.getItem("alfred_user");
-                const username = raw ? JSON.parse(raw).username : null;
-                if (username) localStorage.removeItem(`alfred_phone_${username}`);
-                setAlfredPhone(""); setAlfredMe(null);
-              }}
-            >
-              Unlink phone
-            </button>
-          </>
-        ) : (
-          <p style={{ color: "#64748b", fontSize: "0.875rem" }}>
-            Linked as <code style={codeStyle}>{alfredPhone}</code> — loading…
-          </p>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <h3 style={{ margin: 0 }}>Channels</h3>
+          <button onClick={load} disabled={loading} style={ghostBtn}>{loading ? "…" : "↺ Refresh"}</button>
+        </div>
+        <p style={{ color: "#64748b", fontSize: "0.9rem" }}>
+          Hippo talks to your family through a Telegram bot and Earshot voice devices.
+        </p>
+
+        {!isAdmin && <p style={{ color: "#94a3b8", fontSize: "0.875rem" }}>Admin access required.</p>}
+        {error && <p style={{ color: "#dc2626", fontSize: "0.875rem" }}>{error}</p>}
+        {isAdmin && !overview && !error && <p style={{ color: "#64748b", fontSize: "0.875rem" }}>Loading…</p>}
+
+        {overview && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <ChannelRow icon="✈️" name="Telegram" status={telegram}>
+              {botUsername ? (
+                <a href={`https://t.me/${botUsername}`} target="_blank" rel="noreferrer" style={{ color: "#4f46e5" }}>
+                  @{botUsername}
+                </a>
+              ) : (
+                <span style={{ color: "#94a3b8" }}>bot not configured</span>
+              )}
+            </ChannelRow>
+            <ChannelRow icon="🎙" name="Earshot" status={earshot && { ok: earshot.ok, detail: null }}>
+              <span style={{ color: "#64748b" }}>
+                {devices.length ? `${devices.length} connected` : "not connected (turn on \"Connect to Hippo\" in Earshot's Settings)"}
+              </span>
+            </ChannelRow>
+            {devices.map(([id, st]) => <EarshotCard key={id} id={id} st={st} />)}
+          </div>
         )}
       </section>
 
-      {/* ── Alfred Bot (admin only) ──────────────────────────── */}
-      {isAdmin && (
+      {ai && (
         <section style={sectionStyle}>
-          <h3 style={{ marginTop: 0 }}>Alfred Bot</h3>
-          <p style={{ color: "#64748b", fontSize: "0.9rem", marginTop: 0 }}>
-            Alfred communicates with users via a dedicated WhatsApp number.
-            Set it up here by scanning the QR code with that phone.
+          <h3 style={{ margin: 0 }}>AI: local / cloud</h3>
+          <p style={{ color: "#64748b", fontSize: "0.9rem" }}>
+            Local runs on this device, so your data stays at home (more private); cloud is OpenAI.
+            "Understanding &amp; answers" is the same setting as Earshot's Local/Cloud switch: a change on either side applies to both.
           </p>
-
-          {connError && <p style={{ color: "#dc2626", fontSize: "0.9rem" }}>{connError}</p>}
-
-          {conn === undefined && (
-            <p style={{ color: "#64748b", fontSize: "0.9rem" }}>Loading…</p>
-          )}
-
-          {conn === null && (
-            <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
-              <span style={{ color: "#92400e", fontSize: "0.9rem" }}>
-                ⚠ Alfred's WhatsApp bot is not set up.
-              </span>
-              <button onClick={handleSetupBot} disabled={connWorking} style={btnStyle}>
-                {connWorking ? "Setting up…" : "Set Up Bot"}
-              </button>
-            </div>
-          )}
-
-          {conn && (conn.status === "starting" || conn.status === "authenticated") && (
-            <div style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
-              <span style={{ color: "#1d4ed8", fontSize: "0.9rem" }}>
-                ⟳ Bot is connecting — authenticated but not yet ready.
-              </span>
-              <button onClick={handleReconnect} disabled={connWorking} style={btnStyle}>
-                {connWorking ? "Reconnecting…" : "Reconnect"}
-              </button>
-            </div>
-          )}
-
-          {conn && (conn.status === "offline" || conn.status === "disconnected" || conn.status === "error") && (
-            <div style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
-              <span style={{ color: "#92400e", fontSize: "0.9rem" }}>
-                {conn.status === "error"
-                  ? `⚠ Bot error${conn.last_error ? `: ${conn.last_error}` : ""} — click Reconnect to recover.`
-                  : "⚠ Bot is offline — click Reconnect to recover the existing session."}
-              </span>
-              <button onClick={handleReconnect} disabled={connWorking} style={btnStyle}>
-                {connWorking ? "Reconnecting…" : "Reconnect"}
-              </button>
-              <button onClick={handleDisconnect} disabled={connWorking} style={dangerBtnStyle}>
-                Forget Device
-              </button>
-            </div>
-          )}
-
-          {conn && conn.status === "qr_ready" && (
-            <div>
-              <p style={{ fontSize: "0.9rem", color: "#1e293b", marginBottom: "0.5rem" }}>
-                Scan this QR code with Alfred's WhatsApp phone:
-              </p>
-              <p style={{ fontSize: "0.85rem", color: "#64748b", margin: "0 0 0.75rem" }}>
-                On that phone: WhatsApp → Linked Devices → Link a Device
-              </p>
-              {conn.qr_code_data_url && (
-                <img
-                  src={conn.qr_code_data_url}
-                  alt="WhatsApp QR code"
-                  style={{ width: 200, height: 200, border: "1px solid #e2e8f0", borderRadius: 8 }}
-                />
-              )}
-              <p style={{ fontSize: "0.8rem", color: "#94a3b8", marginTop: "0.5rem" }}>
-                Waiting for scan… (refreshing automatically)
-              </p>
-            </div>
-          )}
-
-          {conn && conn.status === "connected" && (
-            <div style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
-              <span style={{ color: "#16a34a", fontSize: "0.9rem", fontWeight: 500 }}>
-                ✓ Connected
-              </span>
-              {conn.connected_phone && (
-                <code style={codeStyle}>+{conn.connected_phone}</code>
-              )}
-              {conn.connected_name && (
-                <span style={{ color: "#64748b", fontSize: "0.9rem" }}>{conn.connected_name}</span>
-              )}
-              <button onClick={handleDisconnect} disabled={connWorking} style={dangerBtnStyle}>
-                {connWorking ? "Disconnecting…" : "Disconnect"}
-              </button>
-            </div>
-          )}
+          <div style={{ fontSize: "0.85rem", color: ai.local_model.ready ? "#166534" : "#b45309", marginBottom: 10 }}>
+            Local model: {!ai.local_model.configured ? "EARSHOT_LLM_KEY is not set"
+              : ai.local_model.ready ? `ready (Earshot · ${ai.local_model.model})`
+              : ai.local_model.reachable ? "Earshot is running, model loading…" : "Earshot is not running (Hippo starts it when needed)"}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {ai.features.map((f) => (
+              <div key={f.feature} style={rowStyle}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <strong style={{ fontSize: "0.95rem" }}>{f.label}</strong>
+                  {f.synced_with === "earshot" && <span style={syncBadge}>synced with Earshot</span>}
+                  <div style={{ fontSize: "0.8rem", color: "#64748b", marginTop: 2 }}>
+                    {f.mode === "local" ? `Local: ${f.local_note ?? ""}` : `Cloud: ${f.cloud_note ?? ""}`}
+                    {!f.local_available && " (local option coming)"}
+                  </div>
+                </div>
+                <div style={{ display: "flex" }}>
+                  {(["local", "cloud"] as AIMode[]).map((m) => {
+                    const available = m === "local" ? f.local_available : f.cloud_available;
+                    const on = f.mode === m;
+                    return (
+                      <button key={m} disabled={!available || saving === f.feature || on}
+                        onClick={() => void setMode(f.feature, m)}
+                        style={{ ...segBtn, ...(on ? segOn : {}), opacity: available ? 1 : 0.4,
+                                 borderRadius: m === "local" ? "4px 0 0 4px" : "0 4px 4px 0" }}>
+                        {m === "local" ? "🔒 Local" : "☁ Cloud"}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
         </section>
       )}
+    </div>
+  );
+}
+
+function ChannelRow({
+  icon,
+  name,
+  status,
+  children,
+}: {
+  icon: string;
+  name: string;
+  status: ChannelStatus | undefined;
+  children: React.ReactNode;
+}) {
+  const ok = !!status?.ok;
+  return (
+    <div style={{ display: "flex", gap: "0.75rem", alignItems: "flex-start", padding: "0.75rem 1rem", border: "1px solid #e2e8f0", borderRadius: 6, background: "#f8fafc" }}>
+      <span style={{ fontSize: "1.2rem" }}>{icon}</span>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+          <strong style={{ fontSize: "0.95rem" }}>{name}</strong>
+          <span style={{
+            fontSize: "0.75rem", padding: "0.05rem 0.5rem", borderRadius: 999, fontWeight: 600,
+            background: !status ? "#f1f5f9" : ok ? "#dcfce7" : "#fee2e2",
+            color: !status ? "#64748b" : ok ? "#166534" : "#991b1b",
+          }}>
+            {!status ? "not configured" : ok ? "✓ ok" : "⚠ not ok"}
+          </span>
+          <span style={{ fontSize: "0.875rem" }}>{children}</span>
+        </div>
+        {status?.detail && (
+          <div style={{ fontSize: "0.8rem", color: ok ? "#64748b" : "#b91c1c", marginTop: 4, wordBreak: "break-word" }}>
+            {status.detail}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -341,34 +176,45 @@ const sectionStyle: React.CSSProperties = {
   padding: "1.25rem 1.5rem",
   marginBottom: "1.5rem",
 };
-const inputStyle: React.CSSProperties = {
-  flex: 1,
-  padding: "0.45rem 0.75rem",
+const ghostBtn: React.CSSProperties = {
+  padding: "0.3rem 0.7rem",
+  background: "none",
   border: "1px solid #e2e8f0",
   borderRadius: 4,
-  fontSize: "0.95rem",
-  outline: "none",
-};
-const btnStyle: React.CSSProperties = {
-  padding: "0.45rem 1.1rem",
-  background: "#4f46e5",
-  color: "#fff",
-  border: "none",
-  borderRadius: 4,
   cursor: "pointer",
-  fontSize: "0.9rem",
-  whiteSpace: "nowrap",
+  fontSize: "0.8rem",
+  color: "#475569",
 };
-const dangerBtnStyle: React.CSSProperties = {
-  ...btnStyle,
-  background: "none",
-  border: "1px solid #fca5a5",
-  color: "#dc2626",
+
+function EarshotCard({ id, st }: { id: string; st: EarshotState | null }) {
+  const modeName = st?.mode === "conversation" ? (st.hippo ? "Conversation (with Hippo)" : "Conversation") : st?.mode === "captions" ? "Captions" : st?.mode ?? "—";
+  const stateName = { running: "running", paused: "paused", ready: "idle", loading: "loading" }[st?.state ?? ""] ?? st?.state ?? "—";
+  const items: [string, string][] = [
+    ["Connect to Hippo", st?.hippo ? "on" : "off"],
+    ["Mode", modeName],
+    ["State", stateName + (st?.accepting_pushes ? " · reminders are spoken" : "")],
+    ["AI", st?.answer_ai === "local" ? `🔒 Local (${st?.mt_model ?? "—"}${st?.llm_ready ? "" : ", loading"})` : "☁ Cloud"],
+    ["Voice output", { off: "off", browser: "browser", local: "Kokoro on this device" }[st?.voice ?? ""] ?? st?.voice ?? "—"],
+  ];
+  return (
+    <div style={{ ...rowStyle, flexDirection: "column", alignItems: "stretch", marginLeft: "2rem" }}>
+      <div style={{ fontSize: "0.85rem", fontWeight: 600 }}>{id}</div>
+      <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "2px 12px", fontSize: "0.8rem", color: "#475569" }}>
+        {items.map(([k, v]) => (<Fragment key={k}><span style={{ color: "#94a3b8" }}>{k}</span><span>{v}</span></Fragment>))}
+      </div>
+    </div>
+  );
+}
+
+const rowStyle: React.CSSProperties = {
+  display: "flex", gap: "0.75rem", alignItems: "center", padding: "0.6rem 0.9rem",
+  border: "1px solid #e2e8f0", borderRadius: 6, background: "#f8fafc",
 };
-const codeStyle: React.CSSProperties = {
-  background: "#f8fafc",
-  padding: "0.1rem 0.4rem",
-  borderRadius: 3,
-  fontFamily: "monospace",
-  fontSize: "0.9em",
+const segBtn: React.CSSProperties = {
+  padding: "0.3rem 0.7rem", border: "1px solid #cbd5e1", background: "#fff", cursor: "pointer",
+  fontSize: "0.8rem", color: "#475569",
+};
+const segOn: React.CSSProperties = { background: "#4f46e5", borderColor: "#4f46e5", color: "#fff", cursor: "default" };
+const syncBadge: React.CSSProperties = {
+  marginLeft: 8, fontSize: "0.7rem", padding: "0.05rem 0.45rem", borderRadius: 999, background: "#e0e7ff", color: "#3730a3",
 };

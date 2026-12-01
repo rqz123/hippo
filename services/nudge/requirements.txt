@@ -1,9 +1,0 @@
-fastapi>=0.111.0
-uvicorn[standard]>=0.29.0
-openai>=2.0.0
-sqlalchemy>=2.0.30
-pydantic>=2.7.1
-croniter>=2.0.5
-pytz>=2024.1
-python-jose[cryptography]>=3.3.0
-pydantic-settings>=2.8.0

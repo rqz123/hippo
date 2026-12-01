@@ -1,9 +1,16 @@
-from sqlmodel import Session, SQLModel, create_engine, text
+from sqlmodel import Session, SQLModel, create_engine
 
 from app.core.config import get_settings
-from app.models.account import AlfredFamily, AlfredUser, InviteToken  # noqa: F401 — registers tables
-from app.models.auth import AdminUser
-from app.models.chat import Contact, Conversation, Message
+from app.models.account import (  # noqa: F401 — registers tables
+    HippoFamily,
+    HippoUser,
+    ChannelBinding,
+    EarshotDevice,
+    InviteToken,
+    TelegramGroup,
+)
+from app.models.auth import AdminUser  # noqa: F401
+from app.models.chat import Conversation, GatewayState, Message  # noqa: F401
 
 
 settings = get_settings()
@@ -13,25 +20,13 @@ engine = create_engine(settings.database_url, echo=False, connect_args=connect_a
 
 def init_db() -> None:
     SQLModel.metadata.create_all(engine)
-    _migrate()
-
-
-def _migrate() -> None:
-    """Apply additive schema migrations for columns added after initial create."""
-    migrations = [
-        "ALTER TABLE conversation ADD COLUMN unread_count INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE alfred_users ADD COLUMN invited_by TEXT",
-        "ALTER TABLE alfred_users ADD COLUMN joined_at DATETIME",
-    ]
-    with Session(engine) as session:
-        for ddl in migrations:
-            try:
-                session.exec(text(ddl))
-                session.commit()
-            except Exception:
-                session.rollback()  # column already exists — safe to ignore
 
 
 def get_session():
     with Session(engine) as session:
         yield session
+
+
+def new_session() -> Session:
+    """Session for background threads (Telegram poller, onboarding timers, ...)."""
+    return Session(engine)

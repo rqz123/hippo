@@ -12,7 +12,7 @@ from app.schemas.auth import LoginResponse, TokenPayload
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
 
-_log = logging.getLogger("alfred.auth")
+_log = logging.getLogger("hippo.auth")
 
 def build_login_response(response: Response, admin, password: str) -> LoginResponse:
     if not verify_password(password, admin.password_hash):
@@ -20,7 +20,7 @@ def build_login_response(response: Response, admin, password: str) -> LoginRespo
 
     token = create_access_token(admin.username)
     response.set_cookie(
-        key="alfred_session",
+        key="hippo_session",
         value=token,
         httponly=True,
         samesite="lax",

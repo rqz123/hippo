@@ -1,6 +1,0 @@
-output/
-*.pid
-.env
-__pycache__/
-*.py[cod]
-.venv/

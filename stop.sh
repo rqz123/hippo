@@ -2,14 +2,20 @@
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
 PID_FILE="$REPO/.pids"
-PORTS="8000,8001,8002,8003,3001"
+PORTS="8000,8001,8002,8003"
 
-echo "Stopping Alfred Platform..."
+echo "Stopping Hippo Platform..."
 echo ""
+
+# Installed as systemd units (scripts/install-autostart.sh): stop those. They start again at boot.
+if [ -z "${HIPPO_NO_UNITS:-}" ] && [ -f "$HOME/.config/systemd/user/hippo.target" ]; then
+  systemctl --user stop hippo.target hippo-gateway hippo-ourcents hippo-thread hippo-brain
+  echo "  stopped hippo.target (systemd)"
+fi
 
 # Step 1: Kill processes recorded in .pids
 if [ -f "$PID_FILE" ]; then
-  NAMES=("bridge" "gateway" "ourcents" "thread" "brain" "frontend")
+  NAMES=("gateway" "ourcents" "thread" "brain")
   i=0
   while IFS= read -r pid; do
     name="${NAMES[$i]:-unknown}"
@@ -25,12 +31,6 @@ if [ -f "$PID_FILE" ]; then
   rm "$PID_FILE"
 else
   echo "  (no .pids file)"
-fi
-
-# Step 1b: Kill any Chromium processes still using Bridge auth profiles
-BRIDGE_AUTH_DIR="$REPO/bridge/.wwebjs_auth"
-if [ -d "$BRIDGE_AUTH_DIR" ]; then
-  pkill -9 -f "$BRIDGE_AUTH_DIR" 2>/dev/null || true
 fi
 
 # Step 2: Kill anything still holding the known ports (catches orphaned workers)

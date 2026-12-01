@@ -8,6 +8,7 @@ HTTP request/response plumbing and auth.
 
 import logging
 import os
+import re
 import sys
 import uuid as _uuid
 
@@ -43,17 +44,25 @@ _CURRENCY_SYMBOLS: dict[str, str] = {
 }
 
 
+def _entity_amount(value) -> Optional[float]:
+    """An amount entity as a number: 20, "20", "$20", "15.5元" → float; None when there is none."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    m = re.search(r"\d+(?:\.\d+)?", str(value or ""))
+    return float(m.group(0)) if m else None
+
+
 def _fmt_amount(amount: float, currency: str) -> str:
     sym = _CURRENCY_SYMBOLS.get(currency, currency)
     return f"{sym}{amount:.2f}"
 
 
-ALFRED_API_KEY = os.environ.get("OURCENTS_API_KEY", "") or os.environ.get("ALFRED_API_KEY", "")
+HIPPO_API_KEY = os.environ.get("OURCENTS_API_KEY", "") or os.environ.get("HIPPO_API_KEY", "")
 
 
-def _verify_alfred_key(x_alfred_api_key: str | None = Header(default=None)) -> None:
-    if not ALFRED_API_KEY or x_alfred_api_key != ALFRED_API_KEY:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Alfred API key")
+def _verify_hippo_key(x_hippo_api_key: str | None = Header(default=None)) -> None:
+    if not HIPPO_API_KEY or x_hippo_api_key != HIPPO_API_KEY:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Hippo API key")
 
 
 # ─────────────────────────────────────────────────────
@@ -374,9 +383,9 @@ def delete_receipt(
         conn.commit()
 
 
-@router.delete("/alfred/admin/clear", status_code=204, dependencies=[Depends(_verify_alfred_key)])
+@router.delete("/hippo/admin/clear", status_code=204, dependencies=[Depends(_verify_hippo_key)])
 def admin_clear_data(db=Depends(get_db)):
-    """Clear all receipts and income entries. Preserves users, families, phone mappings, and budgets."""
+    """Clear all receipts and income entries. Preserves users, families, Hippo links, and budgets."""
     with db.get_connection() as conn:
         conn.execute("DELETE FROM receipt_deductions")
         conn.execute("DELETE FROM receipt_items")
@@ -407,180 +416,113 @@ def get_rules(
 
 
 # ─────────────────────────────────────────────────────
-# Phone binding — link WhatsApp phone to OurCents family
+# Hippo identity mapping — Hippo user/family ids → OurCents ids (auto-provisioned)
 # ─────────────────────────────────────────────────────
 
-class PhoneBindRequest(BaseModel):
-    phone: str
+def _resolve_hippo_identity(db, hippo_user_id: str, hippo_family_id: str | None,
+                             display_name: str | None = None) -> tuple[int, int]:
+    """Return (ourcents_user_id, ourcents_family_id), creating them on first use.
 
-
-@router.get("/phone/bindings")
-def list_phone_bindings(
-    payload: TokenPayload = Depends(verify_token),
-    db=Depends(get_db),
-):
-    """Return all phone numbers bound to the current family."""
-    family_id = payload.family_id
-    if family_id is None:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No family context in token")
+    Every Hippo family gets one OurCents family; every Hippo user gets one OurCents
+    user (no password login — access is via Hippo). Users without an Hippo family get
+    a personal OurCents family keyed by their user id.
+    """
+    fam_key = hippo_family_id or f"solo:{hippo_user_id}"
     with db.get_connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT pm.id, pm.phone, pm.created_at, u.username
-            FROM phone_mappings pm
-            JOIN users u ON u.id = pm.user_id
-            WHERE pm.family_id = ?
-            ORDER BY pm.created_at DESC
-            """,
-            (family_id,),
-        ).fetchall()
-    return [dict(r) for r in rows]
-
-
-@router.post("/phone/bind", status_code=status.HTTP_204_NO_CONTENT)
-def bind_phone(
-    body: PhoneBindRequest,
-    payload: TokenPayload = Depends(verify_token),
-    db=Depends(get_db),
-):
-    """Bind the authenticated user's WhatsApp phone number to their family."""
-    user_id = payload.user_id
-    family_id = payload.family_id
-    if user_id is None or family_id is None:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No user/family context in token")
-    normalized = ''.join(c for c in body.phone if c.isdigit())
-    if not normalized:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid phone number")
-    with db.get_connection() as conn:
+        link = conn.execute(
+            "SELECT user_id, family_id FROM hippo_links WHERE hippo_user_id=?", (hippo_user_id,)
+        ).fetchone()
+        fam = conn.execute(
+            "SELECT family_id FROM hippo_families WHERE hippo_family_id=?", (fam_key,)
+        ).fetchone()
+        if fam:
+            family_id = fam["family_id"]
+        else:
+            cur = conn.execute("INSERT INTO families (name) VALUES (?)", (f"Hippo {fam_key}",))
+            family_id = cur.lastrowid
+            conn.execute(
+                "INSERT INTO hippo_families (hippo_family_id, family_id) VALUES (?, ?)",
+                (fam_key, family_id),
+            )
+        if link and link["family_id"] == family_id:
+            return link["user_id"], family_id
+        if link:
+            user_id = link["user_id"]
+            conn.execute("UPDATE hippo_links SET family_id=?, hippo_family_id=? WHERE hippo_user_id=?",
+                         (family_id, fam_key, hippo_user_id))
+        else:
+            cur = conn.execute(
+                "INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)",
+                (hippo_user_id, f"{hippo_user_id}@hippo.local", "!hippo-managed"),
+            )
+            user_id = cur.lastrowid
+            conn.execute(
+                "INSERT INTO hippo_links (hippo_user_id, hippo_family_id, user_id, family_id, display_name) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (hippo_user_id, fam_key, user_id, family_id, display_name),
+            )
+        has_admin = conn.execute(
+            "SELECT 1 FROM family_members WHERE family_id=? AND role='admin'", (family_id,)
+        ).fetchone()
         conn.execute(
-            """
-            INSERT INTO phone_mappings (phone, user_id, family_id)
-            VALUES (?, ?, ?)
-            ON CONFLICT(phone) DO UPDATE SET user_id=excluded.user_id, family_id=excluded.family_id
-            """,
-            (normalized, user_id, family_id),
+            "INSERT OR IGNORE INTO family_members (family_id, user_id, role) VALUES (?, ?, ?)",
+            (family_id, user_id, "member" if has_admin else "admin"),
         )
-
-    # Send onboarding messages via Gateway (best-effort)
-    _start_onboarding(normalized, family_id)
-    # Initialize PersonaProfile in Brain (best-effort)
-    _init_persona(normalized, family_id)
+    return user_id, family_id
 
 
-_ONBOARDING_T0 = (
-    "👋 Hi! I'm Alfred, your personal memory assistant.\n\n"
-    "Your WhatsApp is now linked. Here's what I can do:\n"
-    "• Remember anything: \"Thread: bought blood pressure pills\"\n"
-    "• Set reminders: \"Remind me of dentist tomorrow at 3pm\"\n"
-    "• Track spending: \"Spent $45 on groceries\"\n\n"
-    "I'll learn your patterns and connect the dots over time. Let's start!"
-)
-
-_ONBOARDING_T1H = (
-    "🌱 One quick tip: start a thread about something on your mind right now.\n"
-    "Just say \"Thread:\" followed by anything — a thought, a task, a concern.\n\n"
-    "Example: \"Thread: need to renew car insurance before June\""
-)
-
-_ONBOARDING_T8H = (
-    "✨ Here's something cool Alfred does: it finds connections between your threads and spending.\n\n"
-    "For example, if you note \"car maintenance is getting expensive\" and log a repair expense, "
-    "Alfred will notice the link and surface it for you.\n\n"
-    "These are called *Weavings* — visible in the web app at the Knowledge Graph."
-)
-
-_ONBOARDING_T24H = (
-    "📈 You're off to a great start!\n\n"
-    "A few things to explore:\n"
-    "• Web dashboard → Nudge tab to see your threads\n"
-    "• Knowledge Graph → Brain tab to see connections\n"
-    "• Say \"remind me [anything]\" for smart reminders\n\n"
-    "Alfred works best when you keep talking to it. See you around! 🤝"
-)
+class WebTokenRequest(BaseModel):
+    hippo_family_id: str
 
 
-def _push_message(phone: str, message: str) -> None:
-    gateway_url = os.environ.get("GATEWAY_URL", "http://localhost:8000")
-    api_key = os.environ.get("OURCENTS_API_KEY", "")
-    try:
-        with httpx.Client(timeout=8.0) as client:
-            client.post(
-                f"{gateway_url}/api/internal/push",
-                json={"user_phone": phone, "message": message, "source_service": "ourcents"},
-                headers={"X-Alfred-API-Key": api_key},
-            )
-    except Exception as exc:
-        logger.warning("Onboarding push failed for %s: %s", phone, exc)
-
-
-def _start_onboarding(phone: str, family_id: str | None) -> None:
-    import threading
-
-    _push_message(phone, _ONBOARDING_T0)
-
-    def _delayed(delay_secs: float, message: str) -> None:
-        threading.Timer(delay_secs, _push_message, args=[phone, message]).start()
-
-    _delayed(3600, _ONBOARDING_T1H)        # T+1h
-    _delayed(8 * 3600, _ONBOARDING_T8H)   # T+8h
-    _delayed(24 * 3600, _ONBOARDING_T24H)  # T+24h
-
-
-def _send_welcome(phone: str) -> None:
-    _push_message(phone, _ONBOARDING_T0)
-
-
-def _init_persona(phone: str, family_id: str | None) -> None:
-    if not family_id:
-        return
-    brain_url = os.environ.get("BRAIN_URL", "http://localhost:8003")
-    brain_key = os.environ.get("ALFRED_INTERNAL_KEY", "")
-    try:
-        with httpx.Client(timeout=5.0) as client:
-            client.post(
-                f"{brain_url}/api/brain/personas",
-                json={"user_phone": phone, "family_id": family_id},
-                headers={"X-Alfred-API-Key": brain_key},
-            )
-    except Exception as exc:
-        logger.warning("Persona init failed for %s: %s", phone, exc)
-
-
-@router.delete("/phone/bindings/{phone}", status_code=status.HTTP_204_NO_CONTENT)
-def unbind_phone(
-    phone: str,
-    payload: TokenPayload = Depends(verify_token),
-    db=Depends(get_db),
-):
-    """Remove a phone binding (only allowed within the same family)."""
-    family_id = payload.family_id
-    if family_id is None:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No family context in token")
-    normalized = ''.join(c for c in phone if c.isdigit())
+@router.post("/hippo/web-token", dependencies=[Depends(_verify_hippo_key)])
+def hippo_web_token(body: WebTokenRequest, db=Depends(get_db)):
+    """Issue an OurCents JWT for the Hippo web admin, scoped to an Hippo family."""
     with db.get_connection() as conn:
-        result = conn.execute(
-            "DELETE FROM phone_mappings WHERE phone=? AND family_id=?",
-            (normalized, family_id),
-        )
-        if result.rowcount == 0:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Binding not found")
+        fam = conn.execute(
+            "SELECT family_id FROM hippo_families WHERE hippo_family_id=?", (body.hippo_family_id,)
+        ).fetchone()
+        if fam:
+            family_id = fam["family_id"]
+        else:
+            cur = conn.execute("INSERT INTO families (name) VALUES (?)", (f"Hippo {body.hippo_family_id}",))
+            family_id = cur.lastrowid
+            conn.execute("INSERT INTO hippo_families (hippo_family_id, family_id) VALUES (?, ?)",
+                         (body.hippo_family_id, family_id))
+        admin_row = conn.execute(
+            "SELECT u.id, u.username FROM family_members fm JOIN users u ON u.id = fm.user_id "
+            "WHERE fm.family_id=? ORDER BY fm.role='admin' DESC, fm.id LIMIT 1", (family_id,)
+        ).fetchone()
+        if admin_row is None:
+            username = f"web:{body.hippo_family_id}"
+            cur = conn.execute("INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)",
+                               (username, f"{username}@hippo.local", "!hippo-managed"))
+            user_id = cur.lastrowid
+            conn.execute("INSERT INTO family_members (family_id, user_id, role) VALUES (?, ?, 'admin')",
+                         (family_id, user_id))
+        else:
+            user_id, username = admin_row["id"], admin_row["username"]
+    token = create_access_token(subject=username, extra_claims={"user_id": user_id, "family_id": family_id})
+    return {"access_token": token, "user_id": user_id, "family_id": family_id}
 
 
 # ─────────────────────────────────────────────────────
-# ASI (Alfred Service Interface) endpoints
+# ASI (Hippo Service Interface) endpoints
 # ─────────────────────────────────────────────────────
 
-class AlfredExecuteRequest(BaseModel):
+class HippoExecuteRequest(BaseModel):
     request_id: str
-    user_id: str
-    whatsapp_id: str
+    user_id: str                       # Hippo user id (usr_...)
+    family_id: Optional[str] = None    # Hippo family id (fam_...)
+    user_name: Optional[str] = None
+    source: str = "telegram"
     intent: str
     entities: dict[str, Any] = {}
     session: dict = {}
     timestamp: str = ""
 
 
-class AlfredExecuteResponse(BaseModel):
+class HippoExecuteResponse(BaseModel):
     request_id: str
     status: str
     message: str = ""
@@ -594,7 +536,7 @@ def health():
     return {"service": "ourcents", "status": "ok", "version": "1.0.0"}
 
 
-@router.get("/alfred/capabilities", dependencies=[Depends(_verify_alfred_key)])
+@router.get("/hippo/capabilities", dependencies=[Depends(_verify_hippo_key)])
 def capabilities():
     return {
         "service": "ourcents",
@@ -620,7 +562,7 @@ def capabilities():
             },
             {
                 "intent": "process_receipt_image",
-                "description": "Process a WhatsApp receipt image through AI OCR and store the expense",
+                "description": "Process a receipt image through AI OCR and store the expense",
                 "required_entities": [
                     {"name": "image_data", "type": "string", "prompt": "Base64-encoded image bytes"},
                     {"name": "mime_type", "type": "string", "prompt": "Image MIME type"},
@@ -634,23 +576,18 @@ def capabilities():
     }
 
 
-@router.post("/alfred/execute", response_model=AlfredExecuteResponse, dependencies=[Depends(_verify_alfred_key)])
-async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_storage=Depends(get_file_storage)):
-    # Look up family by WhatsApp phone number
-    normalized = ''.join(c for c in req.whatsapp_id if c.isdigit())
-    with db.get_connection() as conn:
-        row = conn.execute(
-            "SELECT user_id, family_id FROM phone_mappings WHERE phone=?", (normalized,)
-        ).fetchone()
-
-    if not row:
-        return AlfredExecuteResponse(
-            request_id=req.request_id,
-            status="error",
-            error_code="UNAUTHORIZED",
-            message="Your phone number is not linked to an OurCents account. Please log in to the web app and bind your number in Settings.",
+@router.post("/hippo/execute", response_model=HippoExecuteResponse, dependencies=[Depends(_verify_hippo_key)])
+async def hippo_execute(req: HippoExecuteRequest, db=Depends(get_db), file_storage=Depends(get_file_storage)):
+    try:
+        _uid, _fid = _resolve_hippo_identity(db, req.user_id, req.family_id, req.user_name)
+    except Exception:
+        logger.exception("Hippo identity mapping failed for %s", req.user_id)
+        return HippoExecuteResponse(
+            request_id=req.request_id, status="error", error_code="SERVICE_ERROR",
+            message="OurCents is not available right now. Please try again.",
         )
-
+    row = {"user_id": _uid, "family_id": _fid}
+    who = req.user_name or "Hippo"
     family_id = row["family_id"]
     user_id = row["user_id"]
     dash_svc = DashboardService(db)
@@ -682,17 +619,17 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
             net = income_total - expense_total
             sign = "+" if net >= 0 else ""
 
-            period_label = "上个月" if period_name == "last_month" else "本月"
-            scope_label = "我的" if scope == "personal" else "家庭"
+            period_label = "Last month" if period_name == "last_month" else "This month"
+            scope_label = "my" if scope == "personal" else "family"
             msg = (
-                f"{period_label}{scope_label}账单\n"
-                f"  收入:  ¥{income_total:.2f}\n"
-                f"  支出:  ¥{expense_total:.2f} ({data['receipt_count']} 笔)\n"
-                f"  结余:  {sign}¥{net:.2f}"
+                f"{period_label} — {scope_label} balance\n"
+                f"  Income:   ¥{income_total:.2f}\n"
+                f"  Expenses: ¥{expense_total:.2f} ({data['receipt_count']} receipts)\n"
+                f"  Net:      {sign}¥{net:.2f}"
             )
             top = list(data.get("category_breakdown", {}).items())[:3]
             if top:
-                msg += "\n分类: " + ", ".join(f"{k} ¥{v:.0f}" for k, v in top)
+                msg += "\nTop categories: " + ", ".join(f"{k} ¥{v:.0f}" for k, v in top)
             # Budget progress only for current-month family view (budgets are family-wide)
             if scope != "personal" and period_name != "last_month":
                 with db.get_connection() as conn:
@@ -709,14 +646,14 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
                         spent = cat_breakdown.get(cat, 0.0)
                         pct = int(spent / budget_amt * 100) if budget_amt else 0
                         budget_lines.append(f"  {cat}: ¥{spent:.0f}/¥{budget_amt:.0f} ({pct}%)")
-                    msg += "\n预算:\n" + "\n".join(budget_lines)
-            return AlfredExecuteResponse(
+                    msg += "\nBudgets:\n" + "\n".join(budget_lines)
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success", message=msg,
             )
         except Exception:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
-                error_code="SERVICE_ERROR", message="查询失败，请稍后重试。",
+                error_code="SERVICE_ERROR", message="Could not load the balance, please try again.",
             )
 
     if req.intent == "monthly_report":
@@ -741,19 +678,19 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
                 f"  Net:        {sign}¥{net:.2f}\n"
                 f"  Deductible: ¥{data.deductible_amount_month:.2f}"
             )
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success", message=msg,
             )
         except Exception:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="SERVICE_ERROR", message="Report generation failed, please try again.",
             )
 
     if req.intent == "add_expense":
-        amount = req.entities.get("amount")
+        amount = _entity_amount(req.entities.get("amount"))
         if not amount:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA",
                 message="Please tell me the amount, e.g.: spent 50 on lunch",
@@ -781,13 +718,13 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
 
         try:
             with db.get_connection() as conn:
-                file_hash = f"wa_{_uuid.uuid4().hex}"
+                file_hash = f"alf_{_uuid.uuid4().hex}"
                 conn.execute(
                     "INSERT INTO upload_files "
                     "    (family_id, user_id, filename, content_hash, file_size, mime_type, storage_path) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (family_id, user_id, "whatsapp_quick_entry", file_hash,
-                     0, "text/plain", "virtual://whatsapp"),
+                    (family_id, user_id, "hippo_quick_entry", file_hash,
+                     0, "text/plain", "virtual://hippo"),
                 )
                 upload_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
                 currency = req.entities.get("currency") or _DEFAULT_CURRENCY
@@ -796,7 +733,7 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
                     "    (family_id, user_id, upload_file_id, merchant_name, merchant_normalized, "
                     "     purchase_date, total_amount, currency, category, status, confidence_score) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (family_id, user_id, upload_id, f"WA +{normalized}", "whatsapp_expense",
+                    (family_id, user_id, upload_id, f"Hippo · {who}", "hippo_quick_entry",
                      purchase_date, float(amount), currency, category_val, "confirmed", 1.0),
                 )
                 receipt_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
@@ -810,10 +747,10 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
                     "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (user_id, "create", "receipt", receipt_id,
-                     f"WA +{normalized}: {amount:.2f}"),
+                     f"Hippo · {who}: {amount:.2f}"),
                 )
-            merchant_name = f"WA +{normalized}"
-            return AlfredExecuteResponse(
+            merchant_name = f"Hippo · {who}"
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
                 message=f"Expense recorded: {_fmt_amount(float(amount), currency)} ({purchase_date}, {category_val})",
                 data={
@@ -824,15 +761,15 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
                 },
             )
         except Exception:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="SERVICE_ERROR", message="Failed to save, please try again.",
             )
 
     if req.intent == "add_income":
-        amount = req.entities.get("amount")
+        amount = _entity_amount(req.entities.get("amount"))
         if not amount:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA",
                 message="Please tell me the income amount, e.g.: received salary 5000",
@@ -864,29 +801,29 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
                     "    (family_id, user_id, amount, currency, category, source, income_date, notes) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (family_id, user_id, float(amount), currency, income_category,
-                     "whatsapp", income_date, "WhatsApp quick entry"),
+                     req.source, income_date, "Hippo quick entry"),
                 )
                 entry_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
                 conn.execute(
                     "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (user_id, "create", "income_entry", entry_id,
-                     f"WhatsApp quick income: {_fmt_amount(float(amount), currency)}"),
+                     f"Hippo quick income: {_fmt_amount(float(amount), currency)}"),
                 )
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
                 message=f"Income recorded: {_fmt_amount(float(amount), currency)} ({income_date}, {income_category})",
             )
         except Exception:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="SERVICE_ERROR", message="Failed to save, please try again.",
             )
 
     if req.intent == "set_budget":
-        amount = req.entities.get("amount")
+        amount = _entity_amount(req.entities.get("amount"))
         if not amount:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA",
                 message="Please tell me the budget amount, e.g.: set food budget 1000",
@@ -902,12 +839,12 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
                     "DO UPDATE SET amount=excluded.amount, updated_at=excluded.updated_at",
                     (family_id, user_id, category, float(amount)),
                 )
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
                 message=f"Budget set: {category} ¥{float(amount):.2f}/month",
             )
         except Exception:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="SERVICE_ERROR", message="Failed to save budget, please try again.",
             )
@@ -918,14 +855,14 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
         mime_type = req.entities.get("mime_type", "image/jpeg")
         filename = req.entities.get("filename", "receipt.jpg")
         if not image_b64:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INSUFFICIENT_DATA", message="No image data provided.",
             )
         try:
             image_bytes = base64.b64decode(image_b64)
         except Exception:
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="INVALID_VALUE", message="Image data could not be decoded.",
             )
@@ -942,14 +879,14 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
             )
         except Exception as exc:
             logger.error("Receipt image processing failed: %s", exc)
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="error",
                 error_code="SERVICE_ERROR",
                 message="Receipt processing failed. Please try uploading via the web app.",
             )
 
         if upload_status == "duplicate":
-            return AlfredExecuteResponse(
+            return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
                 message="This receipt looks like a duplicate — it may already be recorded.",
             )
@@ -966,7 +903,7 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
         else:
             msg_text = f"Receipt received from {merchant}. Please review in the web app to confirm details."
 
-        return AlfredExecuteResponse(
+        return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=msg_text,
             data={
@@ -978,7 +915,7 @@ async def alfred_execute(req: AlfredExecuteRequest, db=Depends(get_db), file_sto
             },
         )
 
-    return AlfredExecuteResponse(
+    return HippoExecuteResponse(
         request_id=req.request_id, status="error",
         error_code="NOT_FOUND", message="Unknown intent",
     )

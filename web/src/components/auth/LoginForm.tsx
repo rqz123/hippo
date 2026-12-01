@@ -23,9 +23,9 @@ export function LoginForm({ onSubmit, error }: LoginFormProps) {
   return (
     <form className="login-card" onSubmit={handleSubmit}>
       <div>
-        <p className="eyebrow">Alfred</p>
+        <p className="eyebrow">Hippo</p>
         <h1>Admin Sign In</h1>
-        <p className="muted">Use the single administrator account to manage WhatsApp conversations.</p>
+        <p className="muted">Sign in with the administrator account to manage families, users and channels.</p>
       </div>
       <label>
         Username

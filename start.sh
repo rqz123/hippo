@@ -21,9 +21,8 @@ set +a
 # Defaults if port vars not set
 GATEWAY_PORT="${GATEWAY_PORT:-8000}"
 OURCENTS_PORT="${OURCENTS_PORT:-8001}"
-THREAD_PORT="${THREAD_PORT:-${NUDGE_PORT:-8002}}"
+THREAD_PORT="${THREAD_PORT:-8002}"
 BRAIN_PORT="${BRAIN_PORT:-8003}"
-BRIDGE_PORT="${BRIDGE_PORT:-3001}"
 
 # If .pids exists or ports are already in use, stop first
 if [ -f "$PID_FILE" ]; then
@@ -32,34 +31,41 @@ if [ -f "$PID_FILE" ]; then
   echo ""
 fi
 
-BUSY=$(lsof -ti ":${GATEWAY_PORT},:${OURCENTS_PORT},:${THREAD_PORT},:${BRAIN_PORT},:${BRIDGE_PORT}" 2>/dev/null)
+BUSY=""
+[ -f "$HOME/.config/systemd/user/hippo.target" ] || BUSY=$(lsof -ti ":${GATEWAY_PORT},:${OURCENTS_PORT},:${THREAD_PORT},:${BRAIN_PORT}" 2>/dev/null)
 if [ -n "$BUSY" ]; then
   echo "Ports still in use — stopping remaining processes..."
   echo "$BUSY" | xargs kill 2>/dev/null || true
   sleep 2
 fi
 
-mkdir -p "$LOG_DIR"
+mkdir -p "$LOG_DIR" "$REPO/data"
 
 # ── Build frontend (so gateway always serves the latest code) ─────────────────
-echo "Building frontend..."
-cd "$REPO/web"
-npm install --silent 2>/dev/null
-npm run build --silent 2>&1 | tail -3
-echo ""
+if command -v npm >/dev/null 2>&1; then
+  echo "Building web admin..."
+  cd "$REPO/web"
+  npm install --silent 2>/dev/null
+  npm run build --silent 2>&1 | tail -3
+  echo ""
+else
+  echo "npm not found — skipping web admin build (Telegram/Earshot work without it)."
+  echo ""
+fi
 
 # ── Start services ────────────────────────────────────────────────────────────
-echo "Starting Alfred Platform..."
+echo "Starting Hippo Platform..."
 echo ""
 
-# Bridge (Node.js) — must start with BRIDGE_API_KEY from root .env
-echo "  [1/5] bridge       → http://localhost:${BRIDGE_PORT}"
-cd "$REPO/bridge"
-setsid node src/server.mjs > "$LOG_DIR/bridge.log" 2>&1 &
-echo $! >> "$PID_FILE"
+if [ -f "$HOME/.config/systemd/user/hippo.target" ]; then
+  # Installed as systemd units (scripts/install-autostart.sh): they own the processes.
+  echo "  systemd: restarting hippo.target"
+  systemctl --user restart hippo.target
+  cd "$REPO"
+else
 
 # Gateway (Python — serves built frontend)
-echo "  [2/5] gateway      → http://localhost:${GATEWAY_PORT}"
+echo "  [1/4] gateway      → http://localhost:${GATEWAY_PORT}"
 cd "$REPO/services/gateway"
 setsid "$REPO/services/gateway/.venv/bin/uvicorn" app.main:app \
   --host 0.0.0.0 --port "${GATEWAY_PORT}" --reload \
@@ -67,7 +73,7 @@ setsid "$REPO/services/gateway/.venv/bin/uvicorn" app.main:app \
 echo $! >> "$PID_FILE"
 
 # OurCents
-echo "  [3/5] ourcents     → http://localhost:${OURCENTS_PORT}"
+echo "  [2/4] ourcents     → http://localhost:${OURCENTS_PORT}"
 cd "$REPO/services/ourcents"
 setsid "$REPO/services/ourcents/.venv/bin/uvicorn" main:app \
   --host 0.0.0.0 --port "${OURCENTS_PORT}" --reload \
@@ -75,7 +81,7 @@ setsid "$REPO/services/ourcents/.venv/bin/uvicorn" main:app \
 echo $! >> "$PID_FILE"
 
 # Thread
-echo "  [4/5] thread       → http://localhost:${THREAD_PORT}"
+echo "  [3/4] thread       → http://localhost:${THREAD_PORT}"
 cd "$REPO/services/thread"
 setsid "$REPO/services/thread/.venv/bin/uvicorn" main:app \
   --host 0.0.0.0 --port "${THREAD_PORT}" --reload \
@@ -83,7 +89,7 @@ setsid "$REPO/services/thread/.venv/bin/uvicorn" main:app \
 echo $! >> "$PID_FILE"
 
 # Brain
-echo "  [5/5] brain        → http://localhost:${BRAIN_PORT}"
+echo "  [4/4] brain        → http://localhost:${BRAIN_PORT}"
 cd "$REPO/services/brain"
 setsid "$REPO/services/brain/.venv/bin/uvicorn" main:app \
   --host 0.0.0.0 --port "${BRAIN_PORT}" --reload \
@@ -91,11 +97,12 @@ setsid "$REPO/services/brain/.venv/bin/uvicorn" main:app \
 echo $! >> "$PID_FILE"
 
 cd "$REPO"
+fi
 
 # ── Wait and health check ─────────────────────────────────────────────────────
 echo ""
 echo "Waiting for services to initialize..."
-sleep 20
+sleep 8
 
 # All services use retry loop — each polls for up to 30s
 _wait_for() {
@@ -109,7 +116,6 @@ _wait_for() {
 }
 
 FAILED=0
-_wait_for "bridge " "http://127.0.0.1:${BRIDGE_PORT}/health"            ".logs/bridge.log"  || FAILED=1
 _wait_for "gateway" "http://127.0.0.1:${GATEWAY_PORT}/health"           ".logs/gateway.log" || FAILED=1
 _wait_for "ourcents" "http://127.0.0.1:${OURCENTS_PORT}/api/ourcents/health" ".logs/ourcents.log" || FAILED=1
 _wait_for "thread " "http://127.0.0.1:${THREAD_PORT}/api/thread/health"  ".logs/thread.log"  || FAILED=1
@@ -123,7 +129,10 @@ else
 fi
 
 echo ""
-echo "  App:      http://localhost:${GATEWAY_PORT}"
+if [ -z "$TELEGRAM_BOT_TOKEN" ]; then
+  echo "  ! TELEGRAM_BOT_TOKEN is empty — Telegram is disabled"
+fi
+echo "  Admin:    http://localhost:${GATEWAY_PORT}"
 echo "  OurCents: http://localhost:${OURCENTS_PORT}/docs"
 echo "  Thread:   http://localhost:${THREAD_PORT}/docs"
 echo "  Brain:    http://localhost:${BRAIN_PORT}/docs"

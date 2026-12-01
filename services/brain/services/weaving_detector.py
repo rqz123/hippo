@@ -14,9 +14,12 @@ logger = logging.getLogger("brain.weaver")
 # Use a fixed proxy: moderate urgency, low social bond, higher goal alignment.
 _EXPENSE_INTENT_PROXY = [0.4, 0.2, 0.6]
 
-# Calibrated thresholds for text-embedding-3-small cross-lingual (zh/en) pairs.
-# Pure English pairs typically score 0.72+; cross-lingual pairs score 0.45-0.60.
-_LIFE_COSINE_THRESHOLD = 0.44
+# Cosine thresholds per embedding mode (embedding_service), calibrated per model.
+# cloud, text-embedding-3-small: pure English pairs typically score 0.72+; cross-lingual
+#   (zh/en) pairs 0.45-0.60.
+# local, multilingual MiniLM int8: on 10 thread x 10 expense pairs (2026-11-30) 0.40 gives
+#   4/10 related, 0/90 unrelated — cloud at 0.44 gives 3/10 and 0/90 on the same set.
+_LIFE_COSINE_THRESHOLDS = {"cloud": 0.44, "local": 0.40}
 _INTENT_DOT_THRESHOLD = 0.3
 
 
@@ -31,18 +34,20 @@ def check_for_weavings(
     thread_embedding: list[float],
     intent_vector: dict,
     acl_tier: str = "shared",
+    mode: str = "cloud",
 ) -> list[str]:
     """
     Search for OurCents expenses semantically similar to the new thread.
     For each match that passes dual thresholds, create a Weaving proposal.
     Returns list of created weaving IDs.
     """
+    threshold = _LIFE_COSINE_THRESHOLDS[mode]
     candidates = qdrant_service.find_similar_expenses(
-        family_id, thread_embedding, score_threshold=_LIFE_COSINE_THRESHOLD
+        family_id, thread_embedding, score_threshold=threshold, mode=mode
     )
     logger.info(
-        "Weaving search for thread=%s family=%s → %d candidates (threshold=%.2f)",
-        thread_id, family_id, len(candidates), _LIFE_COSINE_THRESHOLD,
+        "Weaving search for thread=%s family=%s → %d candidates (threshold=%.2f, %s)",
+        thread_id, family_id, len(candidates), threshold, mode,
     )
     if not candidates:
         return []
@@ -62,7 +67,7 @@ def check_for_weavings(
             "Candidate expense=%s cosine=%.3f intent_dot=%.3f",
             result.payload.get("expense_id", "?"), fact_cosine, intent_dot,
         )
-        if intent_dot <= _INTENT_DOT_THRESHOLD or fact_cosine <= _LIFE_COSINE_THRESHOLD:
+        if intent_dot <= _INTENT_DOT_THRESHOLD or fact_cosine <= threshold:
             continue
 
         arbiter_result = decision_arbiter.arbitrate(family_id, user_id, level=1)

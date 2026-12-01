@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { LoginForm } from "../components/auth/LoginForm";
 import { login as gatewayLogin } from "../lib/api/gateway";
-import { register as ourcentsRegister, login as ourcentsLogin } from "../lib/api/ourcents";
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -12,21 +11,14 @@ export default function LoginPage() {
     setError(null);
     try {
       const result = await gatewayLogin(creds);
-      localStorage.setItem("alfred_token", result.access_token);
-      localStorage.setItem("alfred_user", JSON.stringify(result));
-      const savedPhone = localStorage.getItem(`alfred_phone_${result.username}`);
-      if (savedPhone) localStorage.setItem("alfred_admin_phone", savedPhone);
+      localStorage.setItem("hippo_token", result.access_token);
+      localStorage.setItem("hippo_user", JSON.stringify(result));
+      // OurCents token is minted by the gateway on demand (lib/api/ourcents.ts);
+      // drop any stale one from a previous session.
+      localStorage.removeItem("ourcents_token");
+      localStorage.removeItem("ourcents_user");
 
-      // Auto-login to OurCents with the same credentials.
-      // register() is a no-op if already registered.
-      try {
-        await ourcentsRegister(creds.username, creds.username, creds.password);
-        await ourcentsLogin(creds.username, creds.password);
-      } catch {
-        // OurCents unavailable — main app still works
-      }
-
-      navigate("/alfred");
+      navigate("/settings/family");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Login failed");
     }

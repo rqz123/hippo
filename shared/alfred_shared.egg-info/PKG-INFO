@@ -1,9 +1,0 @@
-Metadata-Version: 2.4
-Name: alfred-shared
-Version: 0.1.0
-Summary: Shared auth and config utilities for the Alfred platform
-Requires-Python: >=3.10
-Requires-Dist: fastapi<1.0.0,>=0.115.0
-Requires-Dist: pydantic<3.0.0,>=2.0.0
-Requires-Dist: pydantic-settings<3.0.0,>=2.8.0
-Requires-Dist: python-jose[cryptography]<4.0.0,>=3.3.0

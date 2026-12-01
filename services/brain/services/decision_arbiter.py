@@ -33,7 +33,7 @@ def _check_observer_mode(family_id: str) -> bool:
         resp = httpx.get(
             f"{cfg.gateway_url}/api/internal/traffic/{family_id}",
             params={"window_minutes": _OBSERVER_WINDOW_MINUTES},
-            headers={"X-Alfred-API-Key": cfg.alfred_internal_key},
+            headers={"X-Hippo-API-Key": cfg.hippo_internal_key},
             timeout=3.0,
         )
         if resp.is_error:

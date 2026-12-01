@@ -3,7 +3,7 @@ import type { GraphData, Weaving } from "../types/brain";
 const BRAIN_BASE = `${window.location.protocol}//${window.location.hostname}:8003`;
 
 function getAuthHeaders(): Record<string, string> {
-  const token = localStorage.getItem("alfred_token");
+  const token = localStorage.getItem("hippo_token");
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 

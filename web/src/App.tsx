@@ -2,7 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet } from "react-router-dom
 import Sidebar from "./components/layout/Sidebar";
 import AuthGuard from "./components/layout/AuthGuard";
 import LoginPage from "./pages/LoginPage";
-import AlfredPage from "./pages/alfred/AlfredPage";
+import ConversationsPage from "./pages/conversations/ConversationsPage";
 import Dashboard from "./pages/ourcents/Dashboard";
 import Upload from "./pages/ourcents/Upload";
 import Receipts from "./pages/ourcents/Receipts";
@@ -36,7 +36,8 @@ export default function App() {
             </AuthGuard>
           }
         >
-          <Route path="/alfred" element={<AlfredPage />} />
+          <Route path="/conversations" element={<ConversationsPage />} />
+          <Route path="/hippo" element={<Navigate to="/conversations" replace />} />
           <Route path="/ourcents/dashboard" element={<Dashboard />} />
           <Route path="/ourcents/upload" element={<Upload />} />
           <Route path="/ourcents/receipts" element={<Receipts />} />
@@ -45,9 +46,10 @@ export default function App() {
           <Route path="/nudge" element={<Navigate to="/nudge/dashboard" replace />} />
           <Route path="/brain/graph" element={<GraphPage />} />
           <Route path="/settings" element={<SettingsPage />} />
-          <Route path="/admin" element={<AdminPanel />} />
+          <Route path="/settings/family" element={<AdminPanel />} />
+          <Route path="/admin" element={<Navigate to="/settings/family" replace />} />
           <Route path="/logs" element={<LogsPage />} />
-          <Route path="/" element={<Navigate to="/alfred" replace />} />
+          <Route path="/" element={<Navigate to="/settings/family" replace />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

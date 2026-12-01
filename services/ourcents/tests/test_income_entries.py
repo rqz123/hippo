@@ -1,6 +1,6 @@
 """
 Tests for income_entries table and add_income / get_balance / monthly_report
-in the OurCents alfred/execute endpoint.
+in the OurCents hippo/execute endpoint.
 
 Uses an in-memory SQLite DB so tests are isolated.
 """
@@ -27,7 +27,7 @@ def db():
 
 @pytest.fixture
 def seeded_db(db):
-    """DB with a family, user, and phone mapping pre-populated."""
+    """DB with a family, user, and Hippo link pre-populated."""
     with db.get_connection() as conn:
         conn.execute(
             "INSERT INTO families (name, created_at) VALUES (?, datetime('now'))",
@@ -45,8 +45,8 @@ def seeded_db(db):
             (family_id, user_id, "admin"),
         )
         conn.execute(
-            "INSERT INTO phone_mappings (phone, user_id, family_id) VALUES (?, ?, ?)",
-            ("8613900001234", user_id, family_id),
+            "INSERT INTO hippo_links (hippo_user_id, hippo_family_id, user_id, family_id) VALUES (?, ?, ?, ?)",
+            ("usr_test", "fam_test", user_id, family_id),
         )
     return db, family_id, user_id
 

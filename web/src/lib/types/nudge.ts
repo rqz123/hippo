@@ -10,6 +10,7 @@ export interface Reminder {
   fireAt?: string | null;
   cronExpression?: string | null;
   timezone: string;
+  /** Hippo user id (usr_...) that owns this item. */
   triggerSource?: string | null;
   triggerCondition?: object | null;
   status: ReminderStatus;
@@ -71,6 +72,7 @@ export interface Thread {
   tags?: string[] | null;
   entities?: ThreadEntities | null;
   relatedIds?: number[] | null;
+  /** Hippo user id (usr_...) that owns this item. */
   triggerSource?: string | null;
   trigger?: Trigger | null;
   snoozeCount?: number | null;
@@ -88,6 +90,7 @@ export interface ReminderCreate {
   fireAt?: string | null;
   cronExpression?: string | null;
   timezone: string;
+  /** Hippo user id (usr_...) that owns this item. */
   triggerSource?: string | null;
   triggerCondition?: object | null;
 }

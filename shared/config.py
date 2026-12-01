@@ -1,11 +1,11 @@
 """
-Base configuration class for all Alfred platform services.
+Base configuration class for all Hippo platform services.
 
 Each service subclasses BaseAppSettings and adds its own fields.
 The root .env file is tried first; a local .env override is also supported.
 
   class GatewaySettings(BaseAppSettings):
-      database_url: str = "sqlite:///./alfred.db"
+      database_url: str = "sqlite:///./hippo.db"
       ...
 """
 

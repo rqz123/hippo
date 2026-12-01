@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { listReceipts, getReceipt, confirmReceipt, deleteReceipt } from "../../lib/api/ourcents";
+import { listReceipts, getReceipt, confirmReceipt, deleteReceipt, getToken } from "../../lib/api/ourcents";
 
 const OURCENTS_BASE = `${window.location.protocol}//${window.location.hostname}:8001`;
 const CATEGORIES = ["food", "transportation", "healthcare", "shopping", "entertainment", "utilities", "tools", "other"];
@@ -101,11 +101,11 @@ export default function Receipts() {
   // fetch image as blob (needs auth header)
   useEffect(() => {
     if (!selected) { setImageBlobUrl(null); return; }
-    const token = localStorage.getItem("ourcents_token");
     let alive = true;
-    fetch(`${OURCENTS_BASE}/api/ourcents/receipts/${selected.id}/image`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
+    getToken()
+      .then((token) => fetch(`${OURCENTS_BASE}/api/ourcents/receipts/${selected.id}/image`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }))
       .then((r) => r.ok ? r.blob() : Promise.reject())
       .then((blob) => { if (alive) setImageBlobUrl(URL.createObjectURL(blob)); })
       .catch(() => { if (alive) setImageBlobUrl(null); });
