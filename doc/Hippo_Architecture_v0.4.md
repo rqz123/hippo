@@ -81,12 +81,30 @@ channel adapter ──Inbound──► dispatch_service.dispatch() ──[Outbou
   message ("› ✅ 完成") and executes the action's intent directly.
 - httpx request logging is lowered to WARNING so the bot token never reaches the logs.
 
+### Threads, reminders and the schedule
+
+There is **no Reminder object**. A reminder is a Thread with a `trigger`
+(`{type: none|once|recurring, fire_at, event_at, cron, ack_status, …}`); "remind me…" only
+fills the trigger. `fire_at` = when Brain reminds, `event_at` = when the thing happens.
+
+- "remind me to call John at 3pm" (add_reminder) → event_at = fire_at = 15:00.
+- A note with an exact future time ("lunch with Anna at 12pm tomorrow", add_thread) →
+  event_at 12:00, fire_at 30 min before (`note_event_time()` in `thread/routers/thread.py`,
+  rules only). A time already past today, a day part without an hour, or a repeating time does not count.
+- The **schedule** is not a table: it is the time view of the threads with a trigger
+  (`thread/services/schedule.py`): active, not dismissed/expired, at `event_at` or `fire_at`,
+  repeating ones expanded with croniter in the user's timezone. `GET /api/thread/schedule?days=7`
+  (web Threads → Schedule) and Telegram get_schedule ("what's on tomorrow / this week",
+  "这周有什么安排") use it. The web "Add to Schedule" saves a thread with a trigger.
+- The old `reminders` table is migrated into threads and dropped at Thread's start (2026-12-01).
+
 ### Brain reminders
 
 `trigger_monitor` pushes `{user_id, message, kind: "reminder", actions: [✅ 完成 →
 acknowledge_reminder{short_id}, ⏰ 10分钟后 → snooze_thread{short_id, 10}, ✖️ 忽略 →
 dismiss_thread{short_id}]}`. Thread's `acknowledge_reminder` accepts an optional `short_id`
 so a button confirms only its own reminder.
+When `event_at` differs from `fire_at` the message is "Lunch with Anna — at 12:00 PM (in 30 min)".
 
 ## 4. Earshot — ears and mouth (Connect to Hippo)
 
@@ -146,7 +164,8 @@ Every AI feature offers **local** (on this machine, private — preferred and th
 |---|---|---|
 | `chat` — understanding + answers, Telegram and Earshot | Earshot's Qwen (llama.cpp) | gpt-4o-mini |
 | `stt` — Telegram voice | Earshot's recognizer (sherpa-onnx zipformer zh/en) | gpt-4o-mini-transcribe |
-| `vision` — receipts | OCR (RapidOCR) + rules + Earshot's Qwen | OpenAI vision |
+| `vision` — receipts | OCR (RapidOCR) + rules + Earshot's Qwen | OpenAI gpt-5.6-terra |
+| `receipt_check` — switch, default Off | Off: unsure receipts are only marked | On: unsure receipts go to gpt-5.6-terra |
 | `embedding` — memory | multilingual MiniLM-L12 int8 in Brain (384 d) | text-embedding-3-small (1536 d) |
 
 **Rules first, the model only for the gap** — the pattern of every local feature, because the
@@ -159,6 +178,12 @@ small model is slow (~9 s a sentence) and unreliable with numbers:
   stores get a clean name and a category), priced lines and item categories by keyword. Only
   items the rules cannot place go to Qwen, by number, answer = categories only. Typical receipt
   1–4 s. Totals and dates always come from the rules. Qwen unavailable → the rule result alone.
+  The rules mark what they are unsure of (`doubts`: store not known, no TOTAL line, no date);
+  on 25 hand-checked receipts every wrong reading was marked (10/25 marked). Unsure receipts are
+  checked by gpt-5.6-terra only with the `receipt_check` switch On or when a person asks on the
+  Receipts page; settings unknown → local. Bulk uploads go to `receipt_queue` and are read one at a
+  time (OURCENTS_QUEUE_READER=1); while Earshot is in use (`/api/state` running/paused/loading or
+  web_conv) reading waits, and Telegram receipt photos are queued too.
 - Speech: Earshot decodes the file (PyAV) and runs it through the recognizer the captions use,
   on its own stream (`POST /v1/audio/transcriptions`); ~1.3 s for a 3 s voice note.
 - Memory: Brain embeds in-process (onnxruntime, ~400 MB, loaded on first use). Chosen over

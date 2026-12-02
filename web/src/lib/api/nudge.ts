@@ -1,4 +1,4 @@
-import type { ParseResponse, Reminder, ReminderCreate, Thread } from "../types/nudge";
+import type { ParseResponse, Schedule, ScheduleDraft, Thread } from "../types/nudge";
 
 const THREAD_BASE = `${window.location.protocol}//${window.location.hostname}:8002`;
 
@@ -41,26 +41,24 @@ export function parseReminder(
   });
 }
 
-export function saveReminder(data: ReminderCreate): Promise<Reminder> {
-  return request<Reminder>("/api/thread/reminders", {
+/** The schedule: every thread with a time, from today for `days` days, sorted by time. */
+export function getSchedule(days = 7): Promise<Schedule> {
+  return request<Schedule>(`/api/thread/schedule?days=${days}`);
+}
+
+/** Add a time to the schedule: a thread with a trigger (Brain reminds at that time). */
+export function addToSchedule(draft: ScheduleDraft, userId: string | null, remindBeforeMin = 0): Promise<Thread> {
+  return request<Thread>("/api/thread/threads", {
     method: "POST",
-    body: JSON.stringify(data),
+    body: JSON.stringify({
+      content: draft.title,
+      title: draft.title,
+      triggerSource: userId,
+      source: "web",
+      trigger: { fire_at: draft.fireAt ?? null, cron: draft.cronExpression ?? null, timezone: draft.timezone,
+                 remind_before_min: remindBeforeMin },
+    }),
   });
-}
-
-export function listReminders(): Promise<Reminder[]> {
-  return request<Reminder[]>("/api/thread/reminders");
-}
-
-export function patchReminder(id: string, status: "active" | "paused" | "done"): Promise<Reminder> {
-  return request<Reminder>(`/api/thread/reminders/${id}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status }),
-  });
-}
-
-export function deleteReminder(id: string): Promise<void> {
-  return request<void>(`/api/thread/reminders/${id}`, { method: "DELETE" });
 }
 
 /**

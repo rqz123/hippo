@@ -8,7 +8,9 @@ Responsibilities:
 """
 
 import logging
+import os
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 from croniter import croniter
@@ -122,8 +124,30 @@ def _get_confirmed_weavings(thread_id: str, family_id: str | None) -> list[dict]
         return []
 
 
+_TZ = os.environ.get("THREAD_DEFAULT_TIMEZONE") or os.environ.get("NUDGE_DEFAULT_TIMEZONE") or "America/Los_Angeles"
+
+
+def _event_line(thread: dict) -> str | None:
+    """A plan reminded ahead of time: "Lunch with Anna — at 12:00 PM (in 30 min)"."""
+    t = thread.get("trigger") or {}
+    event_at, fire_at = t.get("event_at"), t.get("fire_at")
+    if not event_at or event_at == fire_at:
+        return None
+    try:
+        event = datetime.fromisoformat(event_at.replace("Z", "+00:00"))
+        if event.tzinfo is None:
+            event = event.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    minutes = round((event - datetime.now(timezone.utc)).total_seconds() / 60)
+    when = event.astimezone(ZoneInfo(_TZ)).strftime("%-I:%M %p")
+    soon = f" (in {minutes} min)" if 0 < minutes <= 120 else ""
+    name = thread.get("title") or thread.get("content", "")
+    return f"{name} — at {when}{soon}"
+
+
 def _build_message(thread: dict, context_weavings: list[dict]) -> str:
-    content = thread.get("content", "")
+    content = _event_line(thread) or thread.get("content", "")
     # ACL guard: omit weavings whose related thread is user_private.
     # Weaving Detector already prevents user_private cross-user weavings at creation
     # time, but check here as a safety net for legacy data.

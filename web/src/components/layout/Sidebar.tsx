@@ -12,7 +12,7 @@ const NAV_ITEMS: NavItem[] = [
   ]},
   { label: "Threads", icon: "🔔", children: [
     { label: "Dashboard", path: "/nudge/dashboard" },
-    { label: "Set Reminder", path: "/nudge/set-reminder" },
+    { label: "Add to Schedule", path: "/nudge/add" },
   ]},
   { label: "Brain", icon: "🧠", children: [
     { label: "Knowledge Graph", path: "/brain/graph" },

@@ -17,13 +17,13 @@ from pydantic import BaseModel
 from sqlalchemy import select, insert, update, delete, func
 
 from shared.auth import make_verify_token, TokenPayload
-from database import engine, reminders, threads, thread_links
+from database import engine, threads, thread_links
 from models import (
     ParseRequest, ParseResponse, ParsedReminder,
-    ReminderCreate, ReminderOut, ReminderUpdate,
     ThreadCreate, ThreadOut, ThreadUpdate,
 )
-from services.parser import parse_reminder, compute_next_fire
+from services.parser import parse_reminder, compute_next_fire, parse_relative, parse_absolute, parse_english
+from services import schedule as schedule_view
 
 router = APIRouter()
 verify_token = make_verify_token("/api/auth/login")
@@ -44,7 +44,8 @@ def _to_utc_iso(dt_str: str | None, tz_name: str = "UTC") -> str | None:
 
 
 # ─────────────────────────────────────────────────────
-# Reminder REST endpoints (kept for backward compat)
+# Parse: natural language → a time (used by the web "Add to Schedule").
+# There is no Reminder object: a reminder is a thread with a trigger.
 # ─────────────────────────────────────────────────────
 
 @router.post("/parse", response_model=ParseResponse)
@@ -58,81 +59,6 @@ async def parse(req: ParseRequest, _: TokenPayload = Depends(verify_token)):
         confidence=result["confidence"],
         rawInterpretation=result["rawInterpretation"],
     )
-
-
-@router.post("/reminders", response_model=ReminderOut)
-async def create_reminder(data: ReminderCreate, _: TokenPayload = Depends(verify_token)):
-    now = datetime.now(timezone.utc).isoformat()
-    reminder_id = str(uuid.uuid4())
-    next_fire = None
-    if data.cronExpression:
-        next_fire = compute_next_fire(data.cronExpression, data.timezone)
-    elif data.fireAt:
-        next_fire = _to_utc_iso(data.fireAt, data.timezone)
-    row = {
-        "id": reminder_id,
-        "title": data.title,
-        "body": data.body,
-        "type": data.type,
-        "fireAt": _to_utc_iso(data.fireAt, data.timezone),
-        "cronExpression": data.cronExpression,
-        "timezone": data.timezone,
-        "triggerSource": data.triggerSource,
-        "triggerCondition": data.triggerCondition,
-        "shortName": None,
-        "status": "active",
-        "lastFiredAt": None,
-        "nextFireAt": next_fire,
-        "createdAt": now,
-        "updatedAt": now,
-    }
-    with engine.connect() as conn:
-        conn.execute(insert(reminders).values(**row))
-        conn.commit()
-    return ReminderOut(**row)
-
-
-@router.get("/reminders", response_model=list[ReminderOut])
-async def list_reminders_rest(
-    status: Optional[str] = None,
-    type: Optional[str] = None,
-    _: TokenPayload = Depends(verify_token),
-):
-    with engine.connect() as conn:
-        rows = conn.execute(select(reminders).order_by(reminders.c.createdAt.desc())).mappings().all()
-    result = [ReminderOut(**dict(r)) for r in rows]
-    if status:
-        result = [r for r in result if r.status == status]
-    if type:
-        result = [r for r in result if r.type == type]
-    return result
-
-
-@router.patch("/reminders/{reminder_id}", response_model=ReminderOut)
-async def update_reminder(
-    reminder_id: str,
-    data: ReminderUpdate,
-    _: TokenPayload = Depends(verify_token),
-):
-    now = datetime.now(timezone.utc).isoformat()
-    with engine.connect() as conn:
-        row = conn.execute(select(reminders).where(reminders.c.id == reminder_id)).mappings().first()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Reminder not found")
-        conn.execute(update(reminders).where(reminders.c.id == reminder_id).values(status=data.status, updatedAt=now))
-        conn.commit()
-        updated = conn.execute(select(reminders).where(reminders.c.id == reminder_id)).mappings().first()
-    return ReminderOut(**dict(updated))
-
-
-@router.delete("/reminders/{reminder_id}", status_code=204)
-async def delete_reminder(reminder_id: str, _: TokenPayload = Depends(verify_token)):
-    with engine.connect() as conn:
-        row = conn.execute(select(reminders).where(reminders.c.id == reminder_id)).mappings().first()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Reminder not found")
-        conn.execute(delete(reminders).where(reminders.c.id == reminder_id))
-        conn.commit()
 
 
 # ─────────────────────────────────────────────────────
@@ -223,6 +149,38 @@ def _build_thread_out(row, all_rows: list, all_links: list) -> ThreadOut:
     )
 
 
+def _normalize_trigger(trigger: Optional[dict]) -> dict:
+    """A trigger from a client: fire_at in UTC, the next time of a cron, event_at = the time."""
+    t = {"type": "none", "fire_at": None, "cron": None, "location": None, "ack_status": "pending",
+         "ack_timeout_at": None, **(trigger or {})}
+    tz_name = t.pop("timezone", None) or _DEFAULT_TZ
+    if t.get("cron"):
+        t["type"] = "recurring"
+        t["fire_at"] = compute_next_fire(t["cron"], tz_name)
+    elif t.get("fire_at"):
+        t["type"] = "once"
+        t["fire_at"] = _to_utc_iso(t["fire_at"], tz_name)
+        t["event_at"] = _to_utc_iso(t.get("event_at"), tz_name) or t["fire_at"]
+        before = int(t.pop("remind_before_min", 0) or 0)  # "remind me 30 min before"
+        if before > 0:
+            event = datetime.fromisoformat(t["event_at"])
+            remind = max(event - timedelta(minutes=before), datetime.now(timezone.utc) + timedelta(minutes=1))
+            t["fire_at"] = min(remind, event).isoformat()
+    t.pop("remind_before_min", None)
+    return t
+
+
+@router.get("/schedule")
+async def get_schedule(days: int = 7, first: str = "today", _: TokenPayload = Depends(verify_token)):
+    """The schedule: every thread with a time, from the start of `first` (today / tomorrow) for
+    `days` days, sorted by time; repeating ones once per time."""
+    start, end = schedule_view.day_range(_DEFAULT_TZ, first, max(1, min(days, 62)))
+    with engine.connect() as conn:
+        rows = conn.execute(select(threads).where(threads.c.status == "active")).mappings().all()
+    return {"timezone": _DEFAULT_TZ, "start": start.isoformat(), "end": end.isoformat(),
+            "entries": schedule_view.entries([dict(r) for r in rows], start, end, _DEFAULT_TZ)}
+
+
 @router.post("/threads", response_model=ThreadOut)
 async def create_thread(data: ThreadCreate, _: TokenPayload = Depends(verify_token)):
     now = datetime.now(timezone.utc).isoformat()
@@ -235,14 +193,14 @@ async def create_thread(data: ThreadCreate, _: TokenPayload = Depends(verify_tok
                 select(func.max(threads.c.shortId)).where(threads.c.triggerSource == uid)
             ).scalar()
         next_short_id = (max_sid or 0) + 1
-    trigger = data.trigger or {"type": "none", "fire_at": None, "cron": None, "location": None, "ack_status": "pending", "ack_timeout_at": None}
+    trigger = _normalize_trigger(data.trigger)
     acl = data.acl or {"tier": "shared", "created_by": uid, "visible_to": []}
     if not acl.get("created_by"):
         acl["created_by"] = uid
     row = {
         "id": thread_id,
         "shortId": next_short_id,
-        "title": None,
+        "title": data.title,
         "content": data.content,
         "category": data.category or "life",
         "tags": data.tags,
@@ -375,6 +333,7 @@ def _thread_trigger_summary(r, t: dict) -> dict:
     return {
         "thread_id": r["id"],
         "short_id": r.get("shortId"),
+        "title": r.get("title"),
         "content": r["content"],
         "category": r.get("category"),
         "trigger_source": r.get("triggerSource"),
@@ -394,6 +353,36 @@ _DEFAULT_TZ = (
     os.environ.get("THREAD_DEFAULT_TIMEZONE", "")
     or os.environ.get("NUDGE_DEFAULT_TIMEZONE", "America/Los_Angeles")
 )
+
+
+NOTE_REMIND_BEFORE = timedelta(minutes=30)
+# A day named in the text. Without one, a time already past today means the note is about today
+# ("met John at 3pm"): the parsers would roll it to tomorrow, which is not a plan.
+_DAY_WORD = re.compile(
+    r"today|tonight|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next\s+week|"
+    r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|"
+    r"今天|今晚|明天|明早|明晚|后天|周[一二三四五六日天1-7]|星期|礼拜|\d+\s*[月号日]", re.IGNORECASE)
+
+
+def note_event_time(content: str, now: Optional[datetime] = None) -> Optional[datetime]:
+    """The exact future time a note talks about ("lunch with Anna at 12pm tomorrow"), or None.
+    Rules only; a day part without an hour ("tomorrow morning") and repeating times don't count."""
+    tz = pytz.timezone(_DEFAULT_TZ)
+    now = now or datetime.now(tz)
+    for parse in (parse_relative, parse_absolute, parse_english):
+        found = parse(content, now)
+        if found:
+            break
+    else:
+        return None
+    if found.get("type") != "once" or not found.get("fireAt"):
+        return None
+    at = datetime.fromisoformat(str(found["fireAt"]).replace("Z", "+00:00"))
+    if at <= now:
+        return None
+    if not _DAY_WORD.search(content) and at.astimezone(tz).date() != now.astimezone(tz).date():
+        return None
+    return at
 
 
 def _verify_hippo_key(x_hippo_api_key: str | None = Header(default=None)) -> None:
@@ -516,11 +505,10 @@ def _next_short_id(conn, uid: str) -> int:
 
 @router.delete("/hippo/admin/clear", status_code=204, dependencies=[Depends(_verify_hippo_key)])
 async def admin_clear_threads():
-    """Clear all threads and legacy reminders (dev/test only)."""
+    """Clear all threads (dev/test only)."""
     with engine.connect() as conn:
         conn.execute(delete(thread_links))
         conn.execute(delete(threads))
-        conn.execute(delete(reminders))
         conn.commit()
 
 
@@ -579,33 +567,6 @@ def capabilities():
     }
 
 
-def _day_utc_bounds(date_entity: str):
-    tz = pytz.timezone(_DEFAULT_TZ)
-    now_local = datetime.now(tz)
-    if date_entity == "tomorrow":
-        target = (now_local + timedelta(days=1)).date()
-    elif date_entity == "yesterday":
-        target = (now_local - timedelta(days=1)).date()
-    else:
-        target = now_local.date()
-    day_start_local = tz.localize(datetime(target.year, target.month, target.day, 0, 0, 0))
-    day_end_local = day_start_local + timedelta(days=1)
-    day_start_utc = day_start_local.astimezone(timezone.utc)
-    day_end_utc = day_end_local.astimezone(timezone.utc)
-    return target, day_start_utc.strftime("%Y-%m-%dT%H:%M:%S+00:00"), day_end_utc.strftime("%Y-%m-%dT%H:%M:%S+00:00")
-
-
-def _fmt_utc_time(iso: str) -> str:
-    try:
-        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        local = dt.astimezone(pytz.timezone(_DEFAULT_TZ))
-        return local.strftime("%H:%M")
-    except Exception:
-        return iso
-
-
 def _fmt_local(iso: str) -> str:
     try:
         dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
@@ -643,7 +604,7 @@ async def hippo_execute(req: HippoExecuteRequest):
         if not due:
             return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
-                message="You have no pending reminders.",
+                message="Nothing coming up.",
             )
         lines = []
         for r, t in due:
@@ -653,45 +614,44 @@ async def hippo_execute(req: HippoExecuteRequest):
         lines.append('\nTo cancel, say "cancel reminder #N"')
         return HippoExecuteResponse(
             request_id=req.request_id, status="success",
-            message="Your reminders:\n" + "\n".join(lines),
+            message="Coming up:\n" + "\n".join(lines),
         )
 
-    # ── get_schedule ─────────────────────────────────────────────────
+    # ── get_schedule: the time view of the user's threads ─────────────
     if req.intent == "get_schedule":
-        date_entity = req.entities.get("date", "today")
-        target_date, start_iso, end_iso = _day_utc_bounds(date_entity)
-        uid = req.user_id
+        when = str(req.entities.get("date") or "today").lower()
+        week = when in ("week", "this_week", "this week")
+        first = "today" if week else when if when in ("today", "tomorrow", "yesterday") else "today"
+        start, end = schedule_view.day_range(_DEFAULT_TZ, first, 7 if week else 1)
         with engine.connect() as conn:
             rows = conn.execute(
-                select(threads).where(
-                    threads.c.triggerSource == uid,
-                    threads.c.trigger.isnot(None),
-                    threads.c.status == "active",
-                )
+                select(threads).where(threads.c.triggerSource == req.user_id, threads.c.status == "active")
             ).mappings().all()
-        due = []
-        for r in rows:
-            t = _parse_trigger_json(r)
-            if not t or t.get("type") == "none":
-                continue
-            fire_at = t.get("fire_at")
-            if not fire_at or not (start_iso <= fire_at < end_iso):
-                continue
-            due.append((r, t))
-        due.sort(key=lambda x: x[1].get("fire_at") or "")
-        label = {"today": "Today", "tomorrow": "Tomorrow", "yesterday": "Yesterday"}.get(date_entity, "Today")
-        if not due:
+        items = schedule_view.entries([dict(r) for r in rows], start, end, _DEFAULT_TZ)
+        tz = pytz.timezone(_DEFAULT_TZ)
+        first_day = start.astimezone(tz)
+        label = "this week" if week else f"{first} ({first_day:%-m/%-d})"
+        if not items:
             return HippoExecuteResponse(
                 request_id=req.request_id, status="success",
-                message=f"No reminders scheduled for {label.lower()} ({target_date}).",
+                message=f"Nothing on your schedule for {label}.",
             )
-        lines = [
-            f"#{r.get('shortId')}: {r.get('title') or r.get('content','')[:40]} @ {_fmt_utc_time(t['fire_at'])}"
-            for r, t in due
-        ]
+        lines, day = [], None
+        for e in items:
+            at = datetime.fromisoformat(e["at"]).astimezone(tz)
+            if week and at.date() != day:
+                day = at.date()
+                lines.append(f"\n{at:%a %-m/%-d}")
+            line = f"{at:%-I:%M %p}  #{e['shortId']} {e['title']}"
+            if e.get("remind_at") and e["remind_at"] != e["at"]:
+                line += f" (remind {datetime.fromisoformat(e['remind_at']).astimezone(tz):%-I:%M %p})"
+            if e["recurring"]:
+                line += " 🔁"
+            lines.append(line)
+        head = "This week" if week else f"{first.capitalize()} ({first_day:%a %-m/%-d})"
         return HippoExecuteResponse(
             request_id=req.request_id, status="success",
-            message=f"{label}'s schedule ({target_date}):\n" + "\n".join(lines),
+            message=f"{head}:\n" + "\n".join(lines).strip("\n"),
         )
 
     # ── cancel_reminder ──────────────────────────────────────────────
@@ -805,6 +765,7 @@ async def hippo_execute(req: HippoExecuteRequest):
         trigger_type = "recurring" if cron else "once"
         trigger = {
             "type": trigger_type, "fire_at": next_fire, "cron": cron,
+            "event_at": None if cron else next_fire,  # "remind me at 9" = it happens at 9
             "location": None, "ack_status": "pending", "ack_timeout_at": None,
         }
         thread_title = parsed.get("title", title)
@@ -1008,7 +969,7 @@ async def hippo_execute(req: HippoExecuteRequest):
                         "role": "system",
                         "content": (
                             'Analyze this thread. Return JSON with:\n'
-                            '- "title": very brief title (max 8 words or 10 Chinese chars, no quotes)\n'
+                            '- "title": very brief title in the language of the thread (max 8 words or 10 Chinese chars, no quotes)\n'
                             '- "category": one of "pro" (work/professional), "life" (daily life/health/family), '
                             '"emo" (emotions/relationships), "routine" (habits/recurring tasks)\n'
                             '- "people": array of person names explicitly mentioned\n'
@@ -1017,8 +978,8 @@ async def hippo_execute(req: HippoExecuteRequest):
                             '- "urgency": 0.0-1.0, how time-sensitive\n'
                             '- "social_bond": 0.0-1.0, how much it relates to relationships\n'
                             '- "goal_alignment": 0.0-1.0, alignment with long-term family goals; default 0.5\n'
-                            'Example: {"title": "王医生复诊血压正常", "category": "life", '
-                            '"people": ["王医生"], "places": [], "orgs": [], '
+                            'Example: {"title": "Dr. Wang check-up, blood pressure normal", "category": "life", '
+                            '"people": ["Dr. Wang"], "places": [], "orgs": [], '
                             '"urgency": 0.3, "social_bond": 0.4, "goal_alignment": 0.6}'
                         ),
                     },
@@ -1049,6 +1010,13 @@ async def hippo_execute(req: HippoExecuteRequest):
         now = datetime.now(timezone.utc).isoformat()
         thread_id = str(uuid.uuid4())
         trigger = {"type": "none", "fire_at": None, "cron": None, "location": None, "ack_status": "pending", "ack_timeout_at": None}
+        # A note with an exact future time is a plan: remind 30 minutes before (Richard, 2026-12-01).
+        event_at = note_event_time(content)
+        remind_at = None
+        if event_at:
+            remind_at = max(event_at - NOTE_REMIND_BEFORE, datetime.now(timezone.utc) + timedelta(minutes=1))
+            trigger.update(type="once", fire_at=remind_at.astimezone(timezone.utc).isoformat(),
+                           event_at=event_at.astimezone(timezone.utc).isoformat())
         acl = {"tier": "shared", "created_by": uid, "visible_to": []}
         with engine.connect() as conn:
             next_sid = _next_short_id(conn, uid)
@@ -1067,6 +1035,8 @@ async def hippo_execute(req: HippoExecuteRequest):
 
         preview = content[:50] + ("…" if len(content) > 50 else "")
         reply = f"✏️ Thread #{next_sid}: {preview}"
+        if remind_at:
+            reply += f"\n⏰ I'll remind you at {_fmt_local(trigger['fire_at'])} (30 min before)."
 
         all_ents = (
             thread_entities.get("people", []) +

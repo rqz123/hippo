@@ -1,27 +1,5 @@
+/** What /parse understood: a time (once) or a repeating time (recurring). */
 export type ReminderType = "once" | "recurring" | "event";
-export type ReminderStatus = "active" | "paused" | "awaiting" | "done" | "expired";
-
-export interface Reminder {
-  id: string;
-  title: string;
-  shortName?: string | null;
-  body?: string | null;
-  type: ReminderType;
-  fireAt?: string | null;
-  cronExpression?: string | null;
-  timezone: string;
-  /** Hippo user id (usr_...) that owns this item. */
-  triggerSource?: string | null;
-  triggerCondition?: object | null;
-  status: ReminderStatus;
-  lastFiredAt?: string | null;
-  firstFiredAt?: string | null;
-  nextFireAt?: string | null;
-  ackRetries?: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export interface ParsedReminder {
   title: string;
   body?: string | null;
@@ -57,6 +35,8 @@ export type AckStatus =
 export interface Trigger {
   type: TriggerType;
   fire_at?: string | null;
+  /** When the planned thing happens (fire_at = when to remind). */
+  event_at?: string | null;
   cron?: string | null;
   location?: string | null;
   ack_status: AckStatus;
@@ -83,14 +63,34 @@ export interface Thread {
   updatedAt: string;
 }
 
-export interface ReminderCreate {
+/** A time to add to the schedule (saved as a thread with a trigger; there is no Reminder object). */
+export interface ScheduleDraft {
   title: string;
-  body?: string | null;
   type: ReminderType;
   fireAt?: string | null;
   cronExpression?: string | null;
   timezone: string;
-  /** Hippo user id (usr_...) that owns this item. */
+}
+
+/** One time on the schedule: a thread with a time (a repeating one appears once per time). */
+export interface ScheduleEntry {
+  id: string;
+  shortId?: number | null;
+  title: string;
+  content: string;
+  category?: string | null;
+  people: string[];
   triggerSource?: string | null;
-  triggerCondition?: object | null;
+  ack_status: AckStatus;
+  recurring: boolean;
+  cron?: string | null;
+  at: string;
+  remind_at?: string | null;
+}
+
+export interface Schedule {
+  timezone: string;
+  start: string;
+  end: string;
+  entries: ScheduleEntry[];
 }

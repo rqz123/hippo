@@ -55,30 +55,6 @@ thread_links = Table(
     Column("createdAt", String, nullable=False),
 )
 
-reminders = Table(
-    "reminders",
-    metadata,
-    Column("id", String, primary_key=True),
-    Column("title", String, nullable=False),
-    Column("body", Text, nullable=True),
-    Column("type", String, nullable=False),          # once | recurring | event
-    Column("fireAt", String, nullable=True),
-    Column("cronExpression", String, nullable=True),
-    Column("timezone", String, nullable=False),
-    Column("triggerSource", String, nullable=True),
-    Column("triggerCondition", JSON, nullable=True),
-    Column("shortName", String, nullable=True),
-    Column("status", String, nullable=False, default="active"),
-    Column("lastFiredAt", String, nullable=True),
-    Column("nextFireAt", String, nullable=True),
-    Column("pushRetries", String, nullable=True, default="0"),  # tracks push attempt count
-    Column("ackRetries", String, nullable=True, default="0"),    # re-fire count awaiting user ack
-    Column("firstFiredAt", String, nullable=True),               # when reminder first fired
-    Column("createdAt", String, nullable=False),
-    Column("updatedAt", String, nullable=False),
-)
-
-
 def _migrate_reminders_to_threads(conn) -> int:
     """Migrate reminders rows into threads as trigger-bearing threads. Idempotent."""
     from sqlalchemy import text
@@ -192,22 +168,11 @@ def create_tables():
                 conn.commit()
         except Exception:
             pass
-        try:
-            cols = {row[1] for row in conn.execute(text("PRAGMA table_info(reminders)"))}
-            reminder_cols = [
-                ('pushRetries',  'ALTER TABLE reminders ADD COLUMN "pushRetries" VARCHAR DEFAULT "0"'),
-                ('shortName',    'ALTER TABLE reminders ADD COLUMN "shortName" VARCHAR'),
-                ('ackRetries',   'ALTER TABLE reminders ADD COLUMN "ackRetries" VARCHAR DEFAULT "0"'),
-                ('firstFiredAt', 'ALTER TABLE reminders ADD COLUMN "firstFiredAt" VARCHAR'),
-            ]
-            for col_name, ddl in reminder_cols:
-                if col_name not in cols:
-                    conn.execute(text(ddl))
-                    conn.commit()
-        except Exception:
-            pass
 
+    # The old Reminder table (before threads had triggers): move anything left, then drop it.
     with engine.connect() as conn:
         migrated = _migrate_reminders_to_threads(conn)
+        conn.execute(text("DROP TABLE IF EXISTS reminders"))
+        conn.commit()
     if migrated > 0:
         logger.info("Migrated %d reminder(s) to threads", migrated)

@@ -1,8 +1,8 @@
-import type { ParseResponse, ReminderCreate } from "../../lib/types/nudge";
+import type { ParseResponse, ScheduleDraft } from "../../lib/types/nudge";
 
 interface Props {
   result: ParseResponse;
-  onConfirm: (data: ReminderCreate) => void;
+  onConfirm: (data: ScheduleDraft) => void;
   onCancel: () => void;
   saving: boolean;
 }
@@ -31,7 +31,6 @@ export function ParsePreview({ result, onConfirm, onCancel, saving }: Props) {
   function handleConfirm() {
     onConfirm({
       title: reminder.title,
-      body: reminder.body,
       type: reminder.type,
       fireAt: reminder.fireAt,
       cronExpression: reminder.cronExpression,
@@ -41,7 +40,7 @@ export function ParsePreview({ result, onConfirm, onCancel, saving }: Props) {
 
   return (
     <div style={styles.card}>
-      <div style={styles.header}>AI Parse Result</div>
+      <div style={styles.header}>Understood as</div>
 
       {isLowConfidence && (
         <div style={styles.warning}>Low confidence — please review carefully</div>
@@ -92,7 +91,7 @@ export function ParsePreview({ result, onConfirm, onCancel, saving }: Props) {
           Cancel
         </button>
         <button onClick={handleConfirm} style={styles.confirmBtn} disabled={saving}>
-          {saving ? "Saving…" : "Confirm & Save"}
+          {saving ? "Saving…" : "Add to Schedule"}
         </button>
       </div>
     </div>

@@ -7,7 +7,7 @@ import Dashboard from "./pages/ourcents/Dashboard";
 import Upload from "./pages/ourcents/Upload";
 import Receipts from "./pages/ourcents/Receipts";
 import NudgeDashboard from "./pages/nudge/NudgeDashboard";
-import NudgeSetReminder from "./pages/nudge/NudgeSetReminder";
+import AddToSchedule from "./pages/nudge/AddToSchedule";
 import SettingsPage from "./pages/SettingsPage";
 import LogsPage from "./pages/LogsPage";
 import AdminPanel from "./pages/admin/AdminPanel";
@@ -42,7 +42,8 @@ export default function App() {
           <Route path="/ourcents/upload" element={<Upload />} />
           <Route path="/ourcents/receipts" element={<Receipts />} />
           <Route path="/nudge/dashboard" element={<NudgeDashboard />} />
-          <Route path="/nudge/set-reminder" element={<NudgeSetReminder />} />
+          <Route path="/nudge/add" element={<AddToSchedule />} />
+          <Route path="/nudge/set-reminder" element={<Navigate to="/nudge/add" replace />} />
           <Route path="/nudge" element={<Navigate to="/nudge/dashboard" replace />} />
           <Route path="/brain/graph" element={<GraphPage />} />
           <Route path="/settings" element={<SettingsPage />} />

@@ -1,17 +1,17 @@
-import { useReducer } from "react";
+import { useReducer, useState } from "react";
 import { NudgeInput } from "./NudgeInput";
 import { ParsePreview } from "./ParsePreview";
-import { parseReminder, saveReminder } from "../../lib/api/nudge";
+import { parseReminder, addToSchedule } from "../../lib/api/nudge";
 import { userLabel } from "../../lib/api/gateway";
 import { UserPicker, useSelectedUser } from "./UserPicker";
-import type { ParseResponse, Reminder, ReminderCreate } from "../../lib/types/nudge";
+import type { ParseResponse, ScheduleDraft, Thread } from "../../lib/types/nudge";
 
 type Phase = "idle" | "parsing" | "confirming" | "saving" | "done" | "error";
 
 interface State {
   phase: Phase;
   parseResult: ParseResponse | null;
-  lastSaved: Reminder | null;
+  lastSaved: Thread | null;
   error: string | null;
 }
 
@@ -21,7 +21,7 @@ type Action =
   | { type: "PARSE_ERROR"; payload: string }
   | { type: "CANCEL" }
   | { type: "SAVE_START" }
-  | { type: "SAVE_SUCCESS"; payload: Reminder };
+  | { type: "SAVE_SUCCESS"; payload: Thread };
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -35,9 +35,17 @@ function reducer(state: State, action: Action): State {
   }
 }
 
-export default function NudgeSetReminder() {
+const REMIND_OPTIONS = [
+  { label: "30 min before", minutes: 30 },
+  { label: "1 hour before", minutes: 60 },
+  { label: "At the time", minutes: 0 },
+];
+
+/** Add a time to the schedule. It is saved as a thread with a trigger: Brain reminds at that time. */
+export default function AddToSchedule() {
   const [state, dispatch] = useReducer(reducer, { phase: "idle", parseResult: null, lastSaved: null, error: null });
   const { users, userId, setUserId, user } = useSelectedUser({ allowAll: false });
+  const [remindBefore, setRemindBefore] = useState(30);
 
   async function handleParse(input: string, timezone: string) {
     dispatch({ type: "PARSE_START" });
@@ -47,11 +55,10 @@ export default function NudgeSetReminder() {
     } catch (e) { dispatch({ type: "PARSE_ERROR", payload: String(e) }); }
   }
 
-  async function handleSave(data: ReminderCreate) {
+  async function handleSave(data: ScheduleDraft) {
     dispatch({ type: "SAVE_START" });
     try {
-      const payload = userId ? { ...data, triggerSource: userId } : data;
-      const saved = await saveReminder(payload);
+      const saved = await addToSchedule(data, userId || null, data.cronExpression ? 0 : remindBefore);
       dispatch({ type: "SAVE_SUCCESS", payload: saved });
     } catch (e) { dispatch({ type: "PARSE_ERROR", payload: String(e) }); }
   }
@@ -60,13 +67,20 @@ export default function NudgeSetReminder() {
     <div style={{ padding: "1.5rem" }}>
       <div style={{ maxWidth: 560, display: "flex", flexDirection: "column", gap: 20 }}>
         <div>
-          <h2 style={{ margin: 0 }}>Set Reminder</h2>
+          <h2 style={{ margin: 0 }}>Add to Schedule</h2>
           <p style={{ margin: "4px 0 0", color: "#6b7280", fontSize: 14 }}>
-            Create a reminder in natural language
+            Write what is happening and when; Hippo reminds you
             {user && <span style={{ marginLeft: 8, color: "#6366f1" }}>· alerts → {userLabel(user)}</span>}
           </p>
-          <div style={{ marginTop: 10 }}>
+          <div style={{ marginTop: 10, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
             <UserPicker users={users} value={userId} onChange={setUserId} />
+            <label style={{ fontSize: 13, color: "#475569" }}>
+              Remind{" "}
+              <select value={remindBefore} onChange={(e) => setRemindBefore(Number(e.target.value))}
+                style={{ padding: "2px 6px", borderRadius: 4, border: "1px solid #e2e8f0" }}>
+                {REMIND_OPTIONS.map((o) => <option key={o.minutes} value={o.minutes}>{o.label}</option>)}
+              </select>
+            </label>
           </div>
         </div>
 
@@ -90,7 +104,7 @@ export default function NudgeSetReminder() {
 
         {state.phase === "done" && state.lastSaved && (
           <div style={{ background: "#f0fdf4", border: "1px solid #86efac", borderRadius: 8, padding: "10px 14px", fontSize: 13, color: "#166534", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span>Reminder "{state.lastSaved.title}" saved!</span>
+            <span>"{state.lastSaved.title}" added to the schedule (thread #{state.lastSaved.shortId}).</span>
             <button onClick={() => dispatch({ type: "CANCEL" })} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 18, color: "#166534" }}>×</button>
           </div>
         )}

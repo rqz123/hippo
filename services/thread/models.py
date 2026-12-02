@@ -22,25 +22,11 @@ class ParseResponse(BaseModel):
     rawInterpretation: str
 
 
-class ReminderCreate(BaseModel):
-    title: str
-    body: Optional[str] = None
-    type: Literal["once", "recurring", "event"]
-    fireAt: Optional[str] = None
-    cronExpression: Optional[str] = None
-    timezone: str
-    triggerSource: Optional[str] = None
-    triggerCondition: Optional[dict] = None
-
-
-class ReminderUpdate(BaseModel):
-    status: Literal["active", "paused", "done"]
-
-
 # ── Thread models ─────────────────────────────────────────────────────
 
 class ThreadCreate(BaseModel):
     content: str
+    title: Optional[str] = None
     category: Optional[str] = "life"       # pro | life | emo | routine
     tags: Optional[list[str]] = None
     triggerSource: Optional[str] = None
@@ -74,21 +60,3 @@ class ThreadUpdate(BaseModel):
     status: Literal["active", "sleeping", "archived"]
 
 
-class ReminderOut(BaseModel):
-    id: str
-    title: str
-    body: Optional[str] = None
-    type: str
-    fireAt: Optional[str] = None
-    cronExpression: Optional[str] = None
-    timezone: str
-    triggerSource: Optional[str] = None
-    triggerCondition: Optional[dict] = None
-    shortName: Optional[str] = None
-    status: str   # active | paused | awaiting | done | expired
-    lastFiredAt: Optional[str] = None
-    firstFiredAt: Optional[str] = None
-    nextFireAt: Optional[str] = None
-    ackRetries: Optional[str] = None
-    createdAt: str
-    updatedAt: str

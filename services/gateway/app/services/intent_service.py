@@ -89,7 +89,9 @@ KEYWORD_MAP = [
       'alarm', 'alert', 'set alarm', 'wake me', '\u95f9\u949f', '\u8b66\u62a5'],
      'add_reminder'),
     # get_schedule: schedule/what-today/arrangement/calendar
-    (['\u65e5\u7a0b', '\u4eca\u5929\u6709\u4ec0\u4e48', '\u5b89\u6392', '\u65e5\u5386'],
+    (['\u65e5\u7a0b', '\u4eca\u5929\u6709\u4ec0\u4e48', '\u5b89\u6392', '\u65e5\u5386',
+      '\u660e\u5929\u6709\u4ec0\u4e48', '\u8fd9\u5468\u6709\u4ec0\u4e48', '\u672c\u5468\u6709\u4ec0\u4e48',
+      'my schedule', "what's on", 'what is on', 'my calendar', 'my agenda', 'my plans'],
      'get_schedule'),
 ]
 
@@ -139,6 +141,8 @@ def _extract_entities(text: str, intent: str) -> dict:
         entities['date'] = 'tomorrow'
     elif 'yesterday' in text or '\u6628\u5929' in text:
         entities['date'] = 'yesterday'
+    if intent == 'get_schedule' and any(w in text for w in ('this week', 'week', '\u8fd9\u5468', '\u672c\u5468', '\u8fd9\u661f\u671f', '\u8fd9\u4e2a\u661f\u671f')):
+        entities['date'] = 'week'
 
     # Category hints for expense/income/budget
     if intent in ('add_expense', 'add_income', 'set_budget'):
@@ -374,7 +378,7 @@ _SYSTEM_PROMPT = (
     "- amount: numeric value (e.g. 50.0)\n"
     "- currency: ISO currency code inferred from the symbol: $ \u2192 USD, \xa5 or \uffe5 \u2192 CNY, \u20ac \u2192 EUR, \xa3 \u2192 GBP, "
     "HK$ \u2192 HKD. Use null if no currency symbol is present (caller will apply a default).\n"
-    "- date: 'today', 'yesterday', or 'tomorrow' if mentioned\n"
+    "- date: 'today', 'yesterday', or 'tomorrow' if mentioned; 'week' when get_schedule asks about this week\n"
     "- category: pick the best match from this list for expense/income/budget:\n"
     "    'food' (restaurants, groceries, coffee, drinks, meals)\n"
     "    'transportation' (taxi, gas, subway, bus, flight, parking)\n"
@@ -410,8 +414,8 @@ _AMOUNT_TEXT = re.compile(r'(\d+(?:[.,]\d+)?)\s*(k|K|千|万|w)?')
 _REMINDER_WORDS = ('提醒', '提示', '别忘', '闹钟', '叫我', 'remind', 'alarm', 'wake me', "don't forget", 'alert')
 _SPEND_WORDS = ('花', '买', '付', '消费', '支出', '记账', '块', '元', '¥', 'spent', 'spend', 'paid', 'pay ',
                 'bought', 'buy', 'cost', 'purchase', 'expense')
-_SCHEDULE_WORDS = ('日程', '安排', '日历', '有什么事', '要做什么', '提醒', 'schedule', 'calendar', 'agenda',
-                   "what's on", 'plans', 'reminder')
+_SCHEDULE_WORDS = ('日程', '安排', '日历', '有什么事', '要做什么', '有什么', '提醒', 'schedule', 'calendar', 'agenda',
+                   "what's on", 'what is on', 'plans', 'reminder')
 _STR_FIELDS = ('title', 'content', 'query', 'category', 'currency', 'date', 'scope', 'period', 'time_hint')
 
 

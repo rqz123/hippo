@@ -1,130 +1,145 @@
-"""
-ASI contract tests for Nudge /hippo/execute endpoint.
+"""ASI contract tests for Thread's /hippo/execute: reminders are threads with a trigger,
+the schedule is the time view of those threads. Runs on a temporary SQLite database."""
 
-Calls hippo_execute() directly (bypassing auth middleware).
-Mocks parse_reminder (async LLM call) and SQLAlchemy engine.
-No network, no Docker required.
-"""
-
+import json
 import os
 import sys
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
+
+import pytest
+import pytz
+from sqlalchemy import create_engine, insert, select
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import pytest
-from routers.thread import HippoExecuteRequest, hippo_execute
+import database  # noqa: E402
+from routers import thread as T  # noqa: E402
+from routers.thread import HippoExecuteRequest, hippo_execute  # noqa: E402
+
+TZ = pytz.timezone(T._DEFAULT_TZ)
 
 
-# ─────────────────────────────────────────────────────
-# Helpers
-# ─────────────────────────────────────────────────────
-
-def _req(intent, entities=None):
-    return HippoExecuteRequest(
-        request_id="test-req",
-        user_id="user1",
-        intent=intent,
-        entities=entities or {},
-        timestamp="2026-04-13T08:00:00Z",
-    )
+@pytest.fixture(autouse=True)
+def db(tmp_path):
+    eng = create_engine(f"sqlite:///{tmp_path / 'thread.db'}", connect_args={"check_same_thread": False})
+    database.metadata.create_all(eng)
+    with patch.object(T, "engine", eng):
+        yield eng
 
 
-def _make_conn(rows=None):
-    """Return a MagicMock that behaves like a SQLAlchemy connection context manager."""
-    mock_conn = MagicMock()
-    mock_conn.__enter__ = MagicMock(return_value=mock_conn)
-    mock_conn.__exit__ = MagicMock(return_value=False)
-    mock_conn.execute.return_value.mappings.return_value.all.return_value = rows or []
-    return mock_conn
+def _req(intent, entities=None, user="user1"):
+    return HippoExecuteRequest(request_id="test-req", user_id=user, intent=intent,
+                               entities=entities or {}, timestamp="2026-04-13T08:00:00Z")
 
 
-# ─────────────────────────────────────────────────────
-# list_reminders
-# ─────────────────────────────────────────────────────
-
-class TestListReminders:
-    @pytest.mark.asyncio
-    async def test_no_reminders_returns_empty_message(self):
-        req = _req("list_reminders")
-        mock_conn = _make_conn([])
-        with patch("routers.thread.engine") as mock_engine:
-            mock_engine.connect.return_value = mock_conn
-            resp = await hippo_execute(req)
-        assert resp.status == "success"
-        assert "no pending" in resp.message.lower()
-        assert "Add reminder" in resp.quick_replies
-
-    @pytest.mark.asyncio
-    async def test_with_two_reminders_lists_titles(self):
-        req = _req("list_reminders")
-        rows = [
-            {"id": "1", "title": "Call doctor", "nextFireAt": "2026-04-14T01:00:00", "fireAt": None, "status": "active"},
-            {"id": "2", "title": "Buy groceries", "nextFireAt": "2026-04-15T03:30:00", "fireAt": None, "status": "active"},
-        ]
-        mock_conn = _make_conn(rows)
-        with patch("routers.thread.engine") as mock_engine:
-            mock_engine.connect.return_value = mock_conn
-            resp = await hippo_execute(req)
-        assert resp.status == "success"
-        assert "Call doctor" in resp.message
-        assert "Buy groceries" in resp.message
+def _local(days: int, hour: int, minute: int = 0) -> datetime:
+    d = datetime.now(TZ).date() + timedelta(days=days)
+    return TZ.localize(datetime(d.year, d.month, d.day, hour, minute)).astimezone(timezone.utc)
 
 
-# ─────────────────────────────────────────────────────
-# add_reminder
-# ─────────────────────────────────────────────────────
+def _thread(eng, sid, title, trigger=None, user="user1", status="active"):
+    now = datetime.now(timezone.utc).isoformat()
+    with eng.connect() as conn:
+        conn.execute(insert(database.threads).values(
+            id=f"t{sid}", shortId=sid, title=title, content=title.lower(), category="life",
+            triggerSource=user, status=status, createdAt=now, updatedAt=now, snoozeCount=0,
+            trigger=json.dumps(trigger or {"type": "none"})))
+        conn.commit()
 
-class TestAddReminder:
-    @pytest.mark.asyncio
-    async def test_without_title_returns_insufficient_data(self):
-        req = _req("add_reminder")
-        resp = await hippo_execute(req)
-        assert resp.status == "error"
-        assert resp.error_code == "INSUFFICIENT_DATA"
 
-    @pytest.mark.asyncio
-    async def test_with_title_parse_success(self):
-        req = _req("add_reminder", {"title": "Call John tomorrow at 3pm"})
-        mock_parse_result = {
-            "reminder": {
-                "title": "Call John",
-                "body": "Call John",
-                "type": "once",
-                "fireAt": "2026-04-14T07:00:00Z",
-                "cronExpression": None,
-                "timezone": "Asia/Shanghai",
-                "triggerSource": "whatsapp",
-                "triggerCondition": None,
-            },
-            "confidence": 0.95,
-            "rawInterpretation": "Call John tomorrow at 3pm",
-        }
-        mock_conn = MagicMock()
-        mock_conn.__enter__ = MagicMock(return_value=mock_conn)
-        mock_conn.__exit__ = MagicMock(return_value=False)
+def _once(at: datetime, event: datetime | None = None, ack="pending"):
+    return {"type": "once", "fire_at": at.isoformat(), "event_at": event.isoformat() if event else None,
+            "cron": None, "ack_status": ack}
 
-        with patch("routers.thread.parse_reminder", new=AsyncMock(return_value=mock_parse_result)), \
-             patch("routers.thread.engine") as mock_engine:
-            mock_engine.connect.return_value = mock_conn
-            resp = await hippo_execute(req)
 
-        assert resp.status == "success"
-        assert "Reminder set" in resp.message
-        assert "Call John" in resp.message
+# ── schedule ─────────────────────────────────────────────────────────
 
-    @pytest.mark.asyncio
-    async def test_with_title_parse_fallback_still_creates_reminder(self):
-        """When parse_reminder raises, the handler uses a fallback and still creates the reminder."""
-        req = _req("add_reminder", {"title": "water plants"})
-        mock_conn = MagicMock()
-        mock_conn.__enter__ = MagicMock(return_value=mock_conn)
-        mock_conn.__exit__ = MagicMock(return_value=False)
+@pytest.mark.asyncio
+async def test_schedule_shows_event_time_and_reminder_time(db):
+    _thread(db, 5, "Lunch with Anna", _once(_local(1, 11, 30), _local(1, 12)))
+    _thread(db, 6, "Note without a time")
+    resp = await hippo_execute(_req("get_schedule", {"date": "tomorrow"}))
+    assert "12:00 PM  #5 Lunch with Anna (remind 11:30 AM)" in resp.message
+    assert "Note without a time" not in resp.message
 
-        with patch("routers.thread.parse_reminder", new=AsyncMock(side_effect=Exception("LLM unavailable"))), \
-             patch("routers.thread.engine") as mock_engine:
-            mock_engine.connect.return_value = mock_conn
-            resp = await hippo_execute(req)
 
-        assert resp.status == "success"
-        assert "water plants" in resp.message.lower() or "Reminder set" in resp.message
+@pytest.mark.asyncio
+async def test_empty_day_says_nothing_on_schedule(db):
+    resp = await hippo_execute(_req("get_schedule", {"date": "tomorrow"}))
+    assert resp.message.startswith("Nothing on your schedule for tomorrow")
+
+
+@pytest.mark.asyncio
+async def test_week_expands_repeats_and_skips_dismissed_and_others(db):
+    _thread(db, 1, "Take vitamins", {"type": "recurring", "cron": "0 8 * * *", "fire_at": None, "ack_status": "pending"})
+    _thread(db, 2, "Dentist", _once(_local(3, 9)))
+    _thread(db, 3, "Cancelled", _once(_local(2, 9), ack="dismissed"))
+    _thread(db, 4, "Someone else's", _once(_local(2, 9)), user="user2")
+    resp = await hippo_execute(_req("get_schedule", {"date": "week"}))
+    assert resp.message.count("Take vitamins") in (6, 7)  # today's 8:00 may be in the past range start
+    assert "#2 Dentist" in resp.message
+    assert "Cancelled" not in resp.message and "Someone else's" not in resp.message
+
+
+# ── reminders are threads ────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_add_reminder_without_title_asks():
+    resp = await hippo_execute(_req("add_reminder"))
+    assert resp.status == "error" and resp.error_code == "INSUFFICIENT_DATA"
+
+
+@pytest.mark.asyncio
+async def test_add_reminder_is_a_thread_on_the_schedule(db):
+    at = _local(1, 15)
+    parsed = {"reminder": {"title": "Call John", "type": "once", "fireAt": at.isoformat(), "cronExpression": None},
+              "confidence": 0.95, "rawInterpretation": "Call John"}
+    with patch.object(T, "parse_reminder", new=AsyncMock(return_value=parsed)):
+        resp = await hippo_execute(_req("add_reminder", {"title": "Call John tomorrow at 3pm"}))
+    assert resp.status == "success" and "Call John" in resp.message
+    with db.connect() as conn:
+        t = json.loads(conn.execute(select(database.threads.c.trigger)).scalar())
+    assert t["type"] == "once" and t["event_at"] == t["fire_at"]
+    sched = await hippo_execute(_req("get_schedule", {"date": "tomorrow"}))
+    assert "3:00 PM" in sched.message and "Call John" in sched.message
+
+
+@pytest.mark.asyncio
+async def test_add_reminder_without_a_time_asks_when(db):
+    with patch.object(T, "parse_reminder", new=AsyncMock(side_effect=Exception("model unavailable"))):
+        resp = await hippo_execute(_req("add_reminder", {"title": "water plants"}))
+    assert resp.error_code == "INSUFFICIENT_DATA" and "When should I remind you" in resp.message
+
+
+@pytest.mark.asyncio
+async def test_note_with_a_time_is_on_the_schedule_with_a_reminder_30_min_before(db):
+    with patch("services.parser.get_client", side_effect=RuntimeError("no model in tests")):
+        resp = await hippo_execute(_req("add_thread", {"content": "Lunch with Anna at 12pm tomorrow"}))
+    assert "I'll remind you" in resp.message
+    with db.connect() as conn:
+        t = json.loads(conn.execute(select(database.threads.c.trigger)).scalar())
+    event, fire = datetime.fromisoformat(t["event_at"]), datetime.fromisoformat(t["fire_at"])
+    assert event == _local(1, 12) and event - fire == timedelta(minutes=30)
+
+
+@pytest.mark.asyncio
+async def test_list_reminders(db):
+    resp = await hippo_execute(_req("list_reminders"))
+    assert resp.message == "Nothing coming up."
+    _thread(db, 1, "Call doctor", _once(_local(1, 9)))
+    resp = await hippo_execute(_req("list_reminders"))
+    assert resp.message.startswith("Coming up:") and "Call doctor" in resp.message
+
+
+# ── web: create a thread with a time, read the schedule ──────────────
+
+def test_web_trigger_is_normalised():
+    t = T._normalize_trigger({"fire_at": "2026-12-05T18:00:00", "timezone": "America/Los_Angeles"})
+    assert t["type"] == "once" and t["fire_at"] == "2026-12-06T02:00:00+00:00" == t["event_at"]
+    r = T._normalize_trigger({"cron": "0 8 * * 1", "timezone": "America/Los_Angeles"})
+    assert r["type"] == "recurring" and r["fire_at"]
+    assert T._normalize_trigger(None)["type"] == "none"
+    b = T._normalize_trigger({"fire_at": "2030-12-05T18:00:00", "timezone": "America/Los_Angeles",
+                              "remind_before_min": 30})
+    assert b["event_at"] == "2030-12-06T02:00:00+00:00" and b["fire_at"] == "2030-12-06T01:30:00+00:00"

@@ -21,13 +21,13 @@ export function NudgeInput({ onParse, loading }: Props) {
       <textarea
         value={input}
         onChange={(e) => setInput(e.target.value)}
-        placeholder="What do you want to be reminded of? e.g. Remind me to write the weekly report every Monday at 9am"
+        placeholder="What is happening, and when? e.g. Lunch with Anna tomorrow at 12pm · Weekly report every Monday at 9am"
         rows={3}
         style={styles.textarea}
         disabled={loading}
       />
       <button type="submit" disabled={loading || !input.trim()} style={styles.button}>
-        {loading ? "Parsing…" : "Parse Reminder"}
+        {loading ? "Reading…" : "Read the time"}
       </button>
     </form>
   );
