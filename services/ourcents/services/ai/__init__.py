@@ -3,12 +3,16 @@ AI provider factory: local or cloud per Hippo's AI setting "vision".
 
 local = OCR + rules + Earshot's Qwen on this machine (providers/local_provider.py);
 cloud = OpenAI (or Gemini via AI_PROVIDER). The setting is read for every receipt.
+"receipt_check" (off by default) sends the receipts the local reader is unsure of to the cloud.
 """
 
+import logging
 import os
 
 from services.ai.receipt_ai_provider import ReceiptAIProvider
 from shared import local_ai
+
+logger = logging.getLogger(__name__)
 
 
 def _cloud_provider() -> ReceiptAIProvider:
@@ -41,7 +45,18 @@ class SettingProvider(ReceiptAIProvider):
 
     async def extract_receipt_data(self, image_content: bytes, mime_type: str):
         mode = await local_ai.amode('vision')
-        return await self._get(mode).extract_receipt_data(image_content, mime_type)
+        result = await self._get(mode).extract_receipt_data(image_content, mime_type)
+        # "receipt_check" on (stored as "cloud"; off by default): a receipt the local reader is
+        # unsure of goes to the cloud model. Off: it is only marked, and a person may ask for the
+        # check per receipt (POST /receipts/{id}/cloud-check).
+        if mode == 'local' and result.doubts and await local_ai.amode('receipt_check') == 'cloud':
+            try:
+                checked = await self._get('cloud').extract_receipt_data(image_content, mime_type)
+                logger.info("unsure of %s: read again by %s", ",".join(result.doubts), checked.read_by)
+                return checked
+            except Exception as exc:
+                logger.warning("cloud check failed (%s); keeping the local reading", exc)
+        return result
 
     def validate_configuration(self) -> bool:
         return True
@@ -54,3 +69,9 @@ class SettingProvider(ReceiptAIProvider):
 def get_ai_provider() -> ReceiptAIProvider:
     """The receipt AI provider (local / cloud chosen per receipt)."""
     return SettingProvider()
+
+
+def cloud_checker() -> ReceiptAIProvider:
+    """The cloud reader used to check one receipt on request (OpenAI, RECEIPT_MODEL)."""
+    from services.ai.providers.openai_provider import OpenAIProvider
+    return OpenAIProvider()

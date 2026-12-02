@@ -143,6 +143,8 @@ class ReceiptIngestionService:
                     currency=extraction_result.currency,
                     category=classification_result['category'],
                     confidence_score=extraction_result.confidence_score,
+                    doubts=extraction_result.doubts,
+                    read_by=extraction_result.read_by,
                     items=extraction_result.items,
                     is_deductible=extraction_result.tax_deductible,
                     deduction_type=extraction_result.deduction_type,
@@ -189,6 +191,8 @@ class ReceiptIngestionService:
                 currency=extraction_result.currency,
                 category=final_category,
                 confidence_score=extraction_result.confidence_score,
+                doubts=extraction_result.doubts,
+                read_by=extraction_result.read_by,
                 items=extraction_result.items,
                 is_deductible=is_deductible,
                 deduction_type=deduction_type,
@@ -268,7 +272,7 @@ class ReceiptIngestionService:
                 SELECT r.id, r.family_id, r.user_id, r.upload_file_id, r.merchant_name,
                        r.merchant_normalized, r.purchase_date, r.total_amount, r.currency,
                        r.category, r.status, r.confidence_score, r.notes, r.created_at,
-                       uf.filename, uf.storage_path, u.username
+                       r.doubts, r.read_by, uf.filename, uf.storage_path, u.username
                 FROM receipts r
                 JOIN upload_files uf ON uf.id = r.upload_file_id
                 JOIN users u ON u.id = r.user_id
@@ -509,6 +513,65 @@ class ReceiptIngestionService:
                 merchant_name,
             )
     
+    async def cloud_check(self, family_id: int, receipt_id: int) -> dict:
+        """Read a not yet confirmed receipt again with the cloud model (on a person's request) and
+        store that reading. Returns the fields before and after.
+        LookupError: no such receipt or no image; PermissionError: already confirmed."""
+        from services.ai import cloud_checker
+
+        with self.db.get_connection() as conn:
+            row = conn.execute("""
+                SELECT r.merchant_name, r.purchase_date, r.total_amount, r.currency, r.status,
+                       uf.storage_path, uf.mime_type
+                FROM receipts r JOIN upload_files uf ON uf.id = r.upload_file_id
+                WHERE r.id = ? AND r.family_id = ?
+            """, (receipt_id, family_id)).fetchone()
+        if row is None:
+            raise LookupError("Receipt not found")
+        if row["status"] == ReceiptStatus.CONFIRMED.value:
+            raise PermissionError("Receipt is already confirmed")
+        image = self.storage.get_file(row["storage_path"]) if row["storage_path"] else None
+        if image is None:
+            raise LookupError("Receipt image is missing")
+
+        result = await cloud_checker().extract_receipt_data(image, row["mime_type"] or "image/jpeg")
+        classification = self.classification_rules.classify_receipt(
+            family_id, result.category_suggestion, result.merchant_name,
+            [item.description for item in result.items],
+        )
+        before = {"merchant_name": row["merchant_name"], "purchase_date": row["purchase_date"],
+                  "total_amount": row["total_amount"], "currency": row["currency"]}
+        after = {"merchant_name": classification["merchant_name"],
+                 "purchase_date": _normalize_purchase_date_for_storage(result.purchase_date),
+                 "total_amount": result.total_amount, "currency": result.currency}
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                UPDATE receipts
+                SET merchant_name = ?, merchant_normalized = ?, purchase_date = ?, total_amount = ?,
+                    currency = ?, category = ?, confidence_score = ?, doubts = ?, read_by = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND family_id = ?
+            """, (after["merchant_name"], classification["merchant_normalized"], after["purchase_date"],
+                  result.total_amount, result.currency, classification["category"].value,
+                  result.confidence_score, ",".join(result.doubts) or None, result.read_by,
+                  receipt_id, family_id))
+            cursor.execute("DELETE FROM receipt_items WHERE receipt_id = ?", (receipt_id,))
+            for item in result.items:
+                cursor.execute("""
+                    INSERT INTO receipt_items (receipt_id, description, quantity, unit_price, total_price, category)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (receipt_id, item.description, item.quantity, item.unit_price,
+                      item.total_price, item.category.value))
+            cursor.execute("""
+                INSERT INTO audit_logs (action, entity_type, entity_id, details)
+                VALUES (?, ?, ?, ?)
+            """, ('cloud_check', 'receipt', receipt_id,
+                  f"Read again by {result.read_by}: {before} -> {after}"))
+            conn.commit()
+        logger.info("Receipt %s read again by %s", receipt_id, result.read_by)
+        return {"read_by": result.read_by, "before": before, "after": after}
+
     def _save_receipt(
         self,
         family_id: int,
@@ -532,6 +595,8 @@ class ReceiptIngestionService:
         evidence_level,
         deduction_amount: float,
         status: ReceiptStatus,
+        doubts: Optional[List[str]] = None,
+        read_by: str = "",
     ) -> Tuple[int, str]:
         """Save receipt and related data to database."""
         with self.db.get_connection() as conn:
@@ -563,11 +628,11 @@ class ReceiptIngestionService:
             cursor.execute("""
                 INSERT INTO receipts (family_id, user_id, upload_file_id, merchant_name,
                                     merchant_normalized, purchase_date, total_amount, currency,
-                                    category, status, confidence_score)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    category, status, confidence_score, doubts, read_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (family_id, user_id, upload_id, merchant_name, merchant_normalized,
                   _normalize_purchase_date_for_storage(purchase_date), total_amount, currency, category.value,
-                  status.value, confidence_score))
+                  status.value, confidence_score, ",".join(doubts or []) or None, read_by or None))
             
             receipt_id = cursor.lastrowid
             

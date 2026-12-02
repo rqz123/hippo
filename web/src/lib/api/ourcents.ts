@@ -128,11 +128,50 @@ export async function uploadReceipt(file: File) {
   return res.json();
 }
 
+export interface QueueItem {
+  id: number;
+  filename: string;
+  status: "queued" | "reading" | "done" | "duplicate" | "failed";
+  receipt_id: number | null;
+  error: string | null;
+}
+
+export interface QueueListing {
+  items: QueueItem[];
+  counts: Record<string, number>;
+  reader: boolean;
+  waiting_for_earshot?: boolean;
+}
+
+/** Bulk upload: store one photo and queue it for reading (returns at once). */
+export async function queueReceipt(file: File): Promise<{ id: number | null; status: "queued" | "duplicate"; filename: string }> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await authedFetch("/api/ourcents/receipts/queue", { method: "POST", body: form }, false);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export function receiptQueue() {
+  return request<QueueListing>("/api/ourcents/receipts/queue");
+}
+
 export function confirmReceipt(id: number, body: Record<string, unknown>) {
   return request<void>(`/api/ourcents/receipts/${id}/confirm`, {
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+export interface CloudCheckResult {
+  read_by: string;
+  before: { merchant_name: string; purchase_date: string; total_amount: number; currency: string };
+  after: { merchant_name: string; purchase_date: string; total_amount: number; currency: string };
+}
+
+/** Read a receipt again with the cloud model (the photo is sent to OpenAI). */
+export function cloudCheckReceipt(id: number) {
+  return request<CloudCheckResult>(`/api/ourcents/receipts/${id}/cloud-check`, { method: "POST" });
 }
 
 export function deleteReceipt(id: number) {

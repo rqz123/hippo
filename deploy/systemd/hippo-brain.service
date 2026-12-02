@@ -15,6 +15,9 @@ StandardOutput=truncate:%h/projects/hippo/.logs/brain.log
 StandardError=inherit
 Restart=on-failure
 RestartSec=5
+# Under memory pressure the kernel ends Hippo before Earshot (a user unit cannot lower
+# Earshot's score, so Hippo raises its own).
+OOMScoreAdjust=300
 
 [Install]
 WantedBy=hippo.target

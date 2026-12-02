@@ -20,20 +20,41 @@ from models.schema import (
 )
 
 
+# The most accurate model in the 25-receipt benchmark (2026-12-01: 75/75 fields right,
+# about 6.7 s per receipt); gpt-4o-mini, the old default, got 49/75.
+RECEIPT_MODEL = os.getenv('OURCENTS_RECEIPT_MODEL', 'gpt-5.6-terra')
+_LONG_SIDE = 2048
+
+
+def _shrunk_jpeg(image_content: bytes, mime_type: str) -> tuple[bytes, str]:
+    """Phone photos as a JPEG with the long side at most 2048 px (what the benchmark sent)."""
+    try:
+        import io
+        from PIL import Image, ImageOps
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_content))).convert("RGB")
+        img.thumbnail((_LONG_SIDE, _LONG_SIDE))
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=90)
+        return out.getvalue(), "image/jpeg"
+    except Exception:
+        return image_content, mime_type
+
+
 class OpenAIProvider(ReceiptAIProvider):
     """OpenAI vision provider for receipt extraction."""
     
-    def __init__(self, api_key: str = None):
+    def __init__(self, api_key: str = None, model: str = None):
         """
         Initialize OpenAI provider.
         
         Args:
             api_key: OpenAI API key (defaults to env variable)
+            model: vision model (defaults to RECEIPT_MODEL)
         """
         self.api_key = api_key or os.getenv('OPENAI_API_KEY')
         if not self.api_key:
             raise ValueError("OPENAI_API_KEY not provided")
-        self.model = os.getenv('OPENAI_MODEL', 'gpt-4o-mini')
+        self.model = model or RECEIPT_MODEL
         self.client = OpenAI(api_key=self.api_key)
     
     def validate_configuration(self) -> bool:
@@ -73,12 +94,18 @@ class OpenAIProvider(ReceiptAIProvider):
     ) -> ReceiptExtractionResult:
         """Execute the OpenAI request synchronously."""
         prompt = self._build_extraction_prompt()
+        image_content, mime_type = _shrunk_jpeg(image_content, mime_type)
         image_base64 = base64.b64encode(image_content).decode('utf-8')
+        # Reasoning models take no temperature, and their reasoning counts as output tokens.
+        if self.model.startswith(("gpt-5", "o3", "o4")):
+            limits = {"max_completion_tokens": 8000}
+        else:
+            limits = {"temperature": 0, "max_tokens": 2000}
 
         try:
             response = self.client.chat.completions.create(
                 model=self.model,
-                temperature=0,
+                **limits,
                 response_format={"type": "json_object"},
                 messages=[
                     {
@@ -95,7 +122,8 @@ class OpenAIProvider(ReceiptAIProvider):
                             {
                                 "type": "image_url",
                                 "image_url": {
-                                    "url": f"data:{mime_type};base64,{image_base64}"
+                                    "url": f"data:{mime_type};base64,{image_base64}",
+                                    "detail": "high",
                                 },
                             },
                         ],
@@ -172,9 +200,10 @@ Rules:
                 for item in data.get('items', [])
             ]
 
+            doubts = [k for k, v in (("store", data.get('merchant_name')), ("date", data.get('purchase_date'))) if not v]
             return ReceiptExtractionResult(
-                merchant_name=data['merchant_name'],
-                purchase_date=datetime.fromisoformat(data['purchase_date']),
+                merchant_name=data.get('merchant_name') or 'Unknown merchant',
+                purchase_date=datetime.fromisoformat(data['purchase_date']) if data.get('purchase_date') else datetime.now(),
                 total_amount=float(data['total_amount']),
                 currency=data.get('currency', 'USD'),
                 items=items,
@@ -184,6 +213,8 @@ Rules:
                 deduction_type=DeductionType(data.get('deduction_type', 'none')),
                 deduction_evidence=data.get('deduction_evidence', ''),
                 evidence_level=EvidenceLevel(data.get('evidence_level', 'none')),
+                doubts=doubts,
+                read_by=f"cloud:{self.model}",
             )
         except json.JSONDecodeError as exc:
             raise ValueError(f"Failed to parse OpenAI response as JSON: {exc}") from exc

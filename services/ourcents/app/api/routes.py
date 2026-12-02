@@ -195,7 +195,7 @@ def list_receipts(
     query = """
         SELECT r.id, r.merchant_name, r.purchase_date, r.total_amount,
                r.currency, r.category, r.status, r.confidence_score,
-               u.username, uf.storage_path
+               r.doubts, r.read_by, u.username, uf.storage_path
         FROM receipts r
         JOIN users u ON u.id = r.user_id
         JOIN upload_files uf ON uf.id = r.upload_file_id
@@ -227,6 +227,34 @@ def list_receipts(
         cursor.execute(query, params)
         rows = [dict(row) for row in cursor.fetchall()]
     return rows
+
+
+@router.post("/receipts/queue")
+async def queue_receipt(
+    file: UploadFile = File(...),
+    payload: TokenPayload = Depends(verify_token),
+    db=Depends(get_db),
+    file_storage=Depends(get_file_storage),
+):
+    """Bulk upload: store the photo and queue it for reading (returns at once)."""
+    if payload.family_id is None or payload.user_id is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No family/user context in token")
+    from services import receipt_queue
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty file")
+    try:
+        return receipt_queue.enqueue(db, file_storage, payload.family_id, payload.user_id,
+                                     file.filename or "receipt.jpg", content, file.content_type or "image/jpeg")
+    except Exception as exc:  # e.g. not an image
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot store {file.filename}: {exc}")
+
+
+@router.get("/receipts/queue")
+def receipt_queue_status(payload: TokenPayload = Depends(verify_token), db=Depends(get_db)):
+    """Queued photos of the family, newest first, with counts per status."""
+    from services import receipt_queue
+    return receipt_queue.listing(db, payload.family_id)
 
 
 @router.get("/receipts/{receipt_id}")
@@ -302,6 +330,32 @@ async def upload_receipt(
         "receipt_id": receipt_id,
         "info": extra,
     }
+
+
+@router.post("/receipts/{receipt_id}/cloud-check")
+async def cloud_check_receipt(
+    receipt_id: int,
+    payload: TokenPayload = Depends(verify_token),
+    db=Depends(get_db),
+    file_storage=Depends(get_file_storage),
+):
+    """Read one receipt again with the cloud model (GPT-5.6 Terra). Only on a person's request:
+    the photo leaves this device."""
+    family_id = payload.family_id
+    if family_id is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No family context in token")
+    if not os.getenv("OPENAI_API_KEY"):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="OPENAI_API_KEY is not set")
+    svc = ReceiptIngestionService(db, file_storage)
+    try:
+        return await svc.cloud_check(family_id, receipt_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except Exception as exc:
+        logger.exception("Cloud check failed receipt_id=%s", receipt_id)
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"Cloud check failed: {exc}")
 
 
 class ConfirmReceiptRequest(BaseModel):
@@ -868,6 +922,19 @@ async def hippo_execute(req: HippoExecuteRequest, db=Depends(get_db), file_stora
             )
 
         user_id = row["user_id"]
+        from shared import local_ai
+        if await local_ai.amode("vision") == "local" and await local_ai.earshot_busy():
+            # Earshot is in use: the photo waits in the queue and is read when Earshot is done.
+            from services import receipt_queue
+            queued = receipt_queue.enqueue(db, file_storage, family_id, user_id, filename, image_bytes, mime_type)
+            if queued["status"] == "duplicate":
+                return HippoExecuteResponse(request_id=req.request_id, status="success",
+                                            message="This receipt photo was already uploaded.")
+            return HippoExecuteResponse(
+                request_id=req.request_id, status="success",
+                message="Got the receipt. Earshot is in use, so I will read it when Earshot is done — "
+                        "you can review it in the web app afterwards.",
+            )
         svc = ReceiptIngestionService(db, file_storage)
         try:
             upload_status, receipt_id, extra = await svc.process_receipt_upload(
@@ -897,9 +964,13 @@ async def hippo_execute(req: HippoExecuteRequest, db=Depends(get_db), file_stora
         amount = extraction.get("total_amount")
         category = extraction.get("category", "")
         if amount:
-            msg_text = f"Receipt recorded: {merchant} ¥{float(amount):.2f}"
+            msg_text = f"Receipt recorded: {merchant} {_fmt_amount(float(amount), extraction.get('currency') or 'USD')}"
             if category:
                 msg_text += f" ({category})"
+            unsure = {"store": "store", "total": "total", "date": "date"}
+            doubts = [unsure[d] for d in extraction.get("doubts") or [] if d in unsure]
+            if doubts:
+                msg_text += f"\nNot sure about the {', '.join(doubts)}. Please check it in the web app."
         else:
             msg_text = f"Receipt received from {merchant}. Please review in the web app to confirm details."
 

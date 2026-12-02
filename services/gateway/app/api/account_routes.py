@@ -335,7 +335,7 @@ def _ai_overview(session: Session) -> dict:
             "feature": key, "label": f["label"], "mode": mode, "changed_at": at or None,
             "local_available": f["local"], "cloud_available": f["cloud"],
             "local_note": f.get("local_note"), "cloud_note": f.get("cloud_note"),
-            "synced_with": f.get("synced"),
+            "synced_with": f.get("synced"), "kind": f.get("kind", "mode"),
         })
     ch = delivery_service.get_channel("earshot")
     devices = ch.status().get("devices", {}) if ch else {}

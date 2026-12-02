@@ -7,7 +7,7 @@ type NavItem = { label: string; icon: string; path?: string; adminOnly?: boolean
 const NAV_ITEMS: NavItem[] = [
   { label: "OurCents", icon: "💰", children: [
     { label: "Dashboard", path: "/ourcents/dashboard" },
-    { label: "Upload Receipt", path: "/ourcents/upload" },
+    { label: "Upload Receipts", path: "/ourcents/upload" },
     { label: "Receipts", path: "/ourcents/receipts" },
   ]},
   { label: "Threads", icon: "🔔", children: [

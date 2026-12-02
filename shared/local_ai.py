@@ -46,8 +46,13 @@ def earshot_headers() -> dict:
     return {"Authorization": f"Bearer {os.environ.get('EARSHOT_LLM_KEY', '')}"}
 
 
+# Private data never goes to the cloud on a guess: while the gateway's settings are unknown
+# (e.g. it is still starting), receipt photos are read locally and the cloud check is off.
+_LOCAL_IF_UNKNOWN = {"vision", "receipt_check"}
+
+
 def _pick(settings: dict, feature: str) -> str:
-    return settings.get(feature) or "cloud"
+    return settings.get(feature) or ("local" if feature in _LOCAL_IF_UNKNOWN else "cloud")
 
 
 def mode(feature: str) -> str:
@@ -156,3 +161,19 @@ async def achat(messages, response_format=None, max_tokens=None, temperature=Non
         break
     logger.warning("local AI unavailable: %s", problem)
     raise LocalUnavailable(problem)
+
+
+# Earshot states during which its model and the GPU belong to captions / conversation.
+_EARSHOT_BUSY = {"running", "paused", "loading"}
+
+
+async def earshot_busy() -> bool:
+    """True while someone is using Earshot (captions or a conversation running, paused or
+    starting). Earshot not running or not answering counts as not busy."""
+    try:
+        async with httpx.AsyncClient(timeout=2) as c:
+            r = await c.get(f"{earshot_url()}/api/state")
+        st = r.json() if r.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError):
+        return False
+    return st.get("state") in _EARSHOT_BUSY or bool(st.get("web_conv"))

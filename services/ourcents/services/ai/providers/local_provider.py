@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from models.schema import (
@@ -36,11 +36,17 @@ _NOT_TOTAL = re.compile(r"sub\s*-?total|小计|小計|tax|税|稅|saving|节省|
 _NOT_ITEM = re.compile(
     r"total|tax|税|稅|visa|master|amex|debit|credit|card|cash|change|找零|现金|現金|小计|小計|合计|總計|总计|"
     r"实付|应付|实收|balance|tender|payment|支付|微信|支付宝|auth|approval|ref\b|saving|discount|优惠", re.I)
+# OCR drops spaces, so a time is often glued to the year: "09/21/202609:41PM", "11/21/2611:42AM".
+_TIME_OR_END = r"(?=\d{1,2}:\d{2}|[^\d]|$)"
+_MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 _DATE_PATTERNS = (
     (re.compile(r"(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})"), ("y", "m", "d")),
-    (re.compile(r"(?<!\d)(\d{1,2})[/-](\d{1,2})[/-](20\d{2})(?!\d)"), ("m", "d", "y")),
-    (re.compile(r"(?<!\d)(\d{1,2})[/-](\d{1,2})[/-](\d{2})(?!\d)"), ("m", "d", "yy")),
+    (re.compile(r"(\d{1,2})[/-](\d{1,2})[/-](20\d{2})" + _TIME_OR_END), ("m", "d", "y")),
+    (re.compile(r"(\d{1,2})[/-](\d{1,2})[/-](\d{2})" + _TIME_OR_END), ("m", "d", "yy")),
+    (re.compile(r"(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|N[O0]V|DEC)[A-Z]*\.?\s*(\d{1,2}),?\s*(20\d{2})", re.I),
+     ("mon", "d", "y")),
 )
+_NOT_PURCHASE_DATE = re.compile(r"expire|polic|return|valid|until|exp\b|有效期", re.I)
 _CJK_RANGE = "一-鿿"
 _CJK = re.compile(f"[{_CJK_RANGE}]")
 _NOT_LETTER = re.compile(f"[^A-Za-z{_CJK_RANGE}]")
@@ -54,8 +60,12 @@ _STORES = [
     (("cvs",), "CVS Pharmacy", "healthcare"), (("walgreens",), "Walgreens", "healthcare"),
     (("homedepot",), "The Home Depot", "tools"), (("lowe's", "lowes"), "Lowe's", "tools"),
     (("starbucks",), "Starbucks", "restaurant"), (("mcdonald",), "McDonald's", "restaurant"),
-    (("chevron",), "Chevron", "transportation"),
+    (("chevron",), "Chevron", "transportation"), (("marukai",), "Marukai Market", "food"),
+    (("hmart", "h-mart"), "H Mart", "food"), (("t&tsupermarket", "tntsupermarket", "t&t"), "T&T Supermarket", "food"),
+    (("marinafoods",), "Marina Foods", "food"), (("ranchmarket", "99ranch"), "99 Ranch Market", "food"),
+    (("howdoersgetmoredone",), "The Home Depot", "tools"), (("ranch99",), "99 Ranch Market", "food"),
 ]
+_STORE_NAMES = {name for _, name, _ in _STORES}
 # (keywords, category) — first match wins, so specific before general.
 _STORE_KINDS = [
     (("药房", "药店", "pharmacy"), "healthcare"),
@@ -115,16 +125,27 @@ def _money(s: str) -> float:
 
 
 def _date(lines: list[str]) -> Optional[datetime]:
+    """The purchase date: the date printed most often (receipts repeat it at the top and with the
+    card payment), never one on a return-policy / expiry line, never in the future."""
+    found: list[datetime] = []
+    latest = datetime.now() + timedelta(days=1)
     for line in lines:
+        if _NOT_PURCHASE_DATE.search(line):
+            continue
         for pattern, order in _DATE_PATTERNS:
             for m in pattern.finditer(line):
-                v = dict(zip(order, (int(g) for g in m.groups())))
-                year = v.get("y") or 2000 + v["yy"]
+                v = dict(zip(order, m.groups()))
                 try:
-                    return datetime(year, v["m"], v["d"])
-                except ValueError:
+                    month = (_MONTHS.index(v["mon"].upper().replace("0", "O")[:3]) + 1) if "mon" in v else int(v["m"])
+                    year = int(v["y"]) if "y" in v else 2000 + int(v["yy"])
+                    d = datetime(year, month, int(v["d"]))
+                except (ValueError, KeyError):
                     continue
-    return None
+                if d <= latest:
+                    found.append(d)
+    if not found:
+        return None
+    return max(found, key=lambda d: (found.count(d), -found.index(d)))
 
 
 def _currency(text: str) -> str:
@@ -150,9 +171,11 @@ def _kind(text: str, table) -> Optional[str]:
 def _store(merchant: str, lines: list[str]) -> tuple[str, Optional[str]]:
     """(clean merchant name, store category) from the store tables."""
     head = "".join(lines[:4]).lower().replace(" ", "")
-    for words, name, kind in _STORES:
-        if any(w in head for w in words):
-            return name, kind
+    every = "".join(lines).lower().replace(" ", "")  # the logo is often not text; the name is in the footer
+    for text in (head, every):
+        for words, name, kind in _STORES:
+            if any(w in text for w in words):
+                return name, kind
     return merchant, _kind(head, _STORE_KINDS)
 
 
@@ -165,6 +188,7 @@ def read_rules(lines: list[str]) -> dict:
             if amounts:
                 total = _money(amounts[-1])
                 break
+    total_on_line = total is not None
     all_amounts = [_money(a) for line in lines for a in _AMOUNT.findall(line)]
     if total is None and all_amounts:
         total = max(all_amounts)
@@ -183,8 +207,14 @@ def read_rules(lines: list[str]) -> dict:
             items.append({"description": name, "total_price": _money(amounts[-1]),
                           "category": _kind(name, _ITEM_KINDS)})
     merchant, store_kind = _store(merchant, lines)
-    return {"merchant_name": merchant, "store_category": store_kind, "purchase_date": _date(lines),
-            "total_amount": total, "currency": _currency("\n".join(lines)), "items": items}
+    purchase_date = _date(lines)
+    # Measured on 25 hand-checked receipts (2026-12-01): every receipt the rules got wrong had
+    # at least one of these; about a third of the receipts are marked.
+    doubts = [name for name, unsure in (("store", merchant not in _STORE_NAMES),
+                                        ("total", not total_on_line),
+                                        ("date", purchase_date is None)) if unsure]
+    return {"merchant_name": merchant, "store_category": store_kind, "purchase_date": purchase_date,
+            "total_amount": total, "currency": _currency("\n".join(lines)), "items": items, "doubts": doubts}
 
 
 _SYSTEM = (
@@ -199,6 +229,9 @@ async def _ask_model(merchant: str, unknown: list[tuple[int, str]]) -> dict[int,
     listing = "\n".join(f"{n}. {desc}" for n, desc in unknown)
     messages = [{"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": f"Store: {merchant or 'unknown'}\nItems:\n{listing}"}]
+    if await local_ai.earshot_busy():  # never take Earshot's model from captions / a conversation
+        logger.info("Earshot is in use: receipt categories from rules only")
+        return {}
     try:
         text = await local_ai.achat(messages, {"type": "json_object"}, max_tokens=40 + 12 * len(unknown),
                                     temperature=0.0)
@@ -213,8 +246,9 @@ async def _ask_model(merchant: str, unknown: list[tuple[int, str]]) -> dict[int,
 
 def merge(rules: dict, model_categories: dict[int, str]) -> ReceiptExtractionResult:
     total = rules["total_amount"]
-    if total is None:
-        raise ValueError("no amount found on the receipt")
+    if total is None:  # keep the receipt (marked) so a person or the cloud check can fill it in
+        total = 0.0
+        rules = {**rules, "doubts": sorted(set(rules.get("doubts") or []) | {"total"})}
     store_kind = rules.get("store_category")
     items, spent = [], {}
     for n, it in enumerate(rules["items"]):
@@ -224,7 +258,10 @@ def merge(rules: dict, model_categories: dict[int, str]) -> ReceiptExtractionRes
         spent[cat] = spent.get(cat, 0) + it["total_price"]
     overall = store_kind or (max(spent, key=spent.get) if spent else "other")
     known = sum(1 for n, it in enumerate(rules["items"]) if it.get("category") or n in model_categories)
+    doubts = rules.get("doubts") or []
     confidence = 0.5 + 0.2 * (rules["purchase_date"] is not None) + 0.2 * (known == len(items))
+    if doubts:
+        confidence = min(confidence, 0.6)
     return ReceiptExtractionResult(
         merchant_name=(rules["merchant_name"] or "Unknown merchant")[:120],
         purchase_date=rules["purchase_date"] or datetime.now(),
@@ -237,6 +274,8 @@ def merge(rules: dict, model_categories: dict[int, str]) -> ReceiptExtractionRes
         deduction_type=DeductionType.NONE,
         deduction_evidence="",
         evidence_level=EvidenceLevel.NONE,
+        doubts=doubts,
+        read_by="local",
     )
 
 

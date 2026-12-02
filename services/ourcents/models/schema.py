@@ -105,6 +105,9 @@ class ReceiptExtractionResult(BaseModel):
     deduction_type: DeductionType = DeductionType.NONE
     deduction_evidence: str = ""
     evidence_level: EvidenceLevel = EvidenceLevel.NONE
+    # What the reader is unsure of ("store", "total", "date"); empty = sure. Set by the local reader.
+    doubts: List[str] = []
+    read_by: str = ""  # "local" or "cloud:<model>"
 
 
 class ReceiptData(BaseModel):

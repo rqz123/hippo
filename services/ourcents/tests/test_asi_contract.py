@@ -232,7 +232,8 @@ class TestProcessReceiptImage:
         mock_receipt_svc.process_receipt_upload.return_value = (
             "success",
             42,
-            {"merchant_name": "Starbucks", "total_amount": 38.0, "category": "food"},
+            {"extraction": {"merchant_name": "Starbucks", "total_amount": 38.0, "currency": "USD",
+                            "doubts": ["date"]}},
         )
 
         with patch("app.api.routes.ReceiptIngestionService", return_value=mock_receipt_svc):
@@ -243,7 +244,8 @@ class TestProcessReceiptImage:
 
         assert resp.status == "success"
         assert "Starbucks" in resp.message
-        assert "38" in resp.message
+        assert "$38.00" in resp.message
+        assert "Not sure about the date" in resp.message
 
 
 # ─────────────────────────────────────────────────────

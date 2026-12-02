@@ -33,7 +33,13 @@ FEATURES: dict[str, dict] = {
     "stt": {"label": "Telegram voice to text", "local": True, "cloud": True, "default": "local",
             "local_note": "Earshot's speech recognizer (this device)", "cloud_note": "OpenAI gpt-4o-mini-transcribe"},
     "vision": {"label": "Receipt reading", "local": True, "cloud": True, "default": "local",
-               "local_note": "OCR on this device + Earshot's Qwen", "cloud_note": "OpenAI vision"},
+               "local_note": "OCR on this device + Earshot's Qwen", "cloud_note": "OpenAI GPT-5.6 Terra"},
+    # A switch, not a choice of reader: "local" = off, "cloud" = on. Off: the receipts the local
+    # reader is unsure of are only marked, and a person asks for the cloud check per receipt.
+    "receipt_check": {"label": "Cloud check of unsure receipts", "kind": "switch", "local": True, "cloud": True,
+                      "default": "local",
+                      "local_note": "Off: unsure receipts are marked; you choose which ones to check with GPT-5.6 Terra",
+                      "cloud_note": "On: receipts the local reader is unsure of are sent to OpenAI GPT-5.6 Terra"},
     "embedding": {"label": "Memory search (embeddings)", "local": True, "cloud": True, "default": "local",
                   "local_note": "Multilingual MiniLM (this device)", "cloud_note": "OpenAI text-embedding-3-small"},
 }

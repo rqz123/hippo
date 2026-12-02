@@ -257,6 +257,41 @@ class Database:
                     FOREIGN KEY (family_id) REFERENCES families(id)
                 )
             """)
+            # Receipt photos waiting to be read (bulk upload). The reader takes them one at a
+            # time when the local vision model is free (services/receipt_queue.py).
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS receipt_queue (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    family_id    INTEGER NOT NULL,
+                    user_id      INTEGER NOT NULL,
+                    filename     TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    mime_type    TEXT NOT NULL,
+                    file_path    TEXT NOT NULL,
+                    status       TEXT NOT NULL DEFAULT 'queued'
+                                 CHECK(status IN ('queued', 'reading', 'done', 'duplicate', 'failed')),
+                    receipt_id   INTEGER,
+                    error        TEXT,
+                    attempts     INTEGER NOT NULL DEFAULT 0,
+                    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(content_hash, family_id)
+                )
+            """)
+
+            # The 2026-11-29 rename (Alfred → Hippo) renamed these tables but not their columns.
+            for table, old, new in (("hippo_families", "alfred_family_id", "hippo_family_id"),
+                                    ("hippo_links", "alfred_user_id", "hippo_user_id"),
+                                    ("hippo_links", "alfred_family_id", "hippo_family_id")):
+                cols = {r[1] for r in cursor.execute(f"PRAGMA table_info({table})")}
+                if old in cols and new not in cols:
+                    cursor.execute(f"ALTER TABLE {table} RENAME COLUMN {old} TO {new}")
+
+            # 2026-12-01: what the reader was unsure of ("store,total,date"), and who read it.
+            cols = {r[1] for r in cursor.execute("PRAGMA table_info(receipts)")}
+            for col in ("doubts", "read_by"):
+                if col not in cols:
+                    cursor.execute(f"ALTER TABLE receipts ADD COLUMN {col} TEXT")
 
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS income_entries (

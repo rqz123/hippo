@@ -312,6 +312,7 @@ export type AIFeature = {
   local_note: string | null;
   cloud_note: string | null;
   synced_with: string | null;
+  kind?: "mode" | "switch";  // switch: local = Off, cloud = On
 };
 
 export type EarshotState = {

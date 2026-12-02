@@ -48,7 +48,11 @@ async def lifespan(_app: FastAPI):
 
     _app.state.db = Database(db_path)
     _app.state.file_storage = FileStorage(base_path=receipts_path)
+    import asyncio
+    from services import receipt_queue
+    reader = asyncio.create_task(receipt_queue.reader_loop(_app.state.db, _app.state.file_storage))
     yield
+    reader.cancel()
 
 
 app = FastAPI(title="OurCents API", version="1.0.0", lifespan=lifespan)
@@ -56,6 +60,8 @@ app = FastAPI(title="OurCents API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[FRONTEND_ORIGIN, FRONTEND_ORIGIN_ALT, "http://localhost:8000", "http://127.0.0.1:8000"],
+    # the web admin opened from another device on the LAN (phone): http://<jetson>:8000
+    allow_origin_regex=r"https?://[^/:]+:8000",
     allow_methods=["*"],
     allow_headers=["*"],
 )

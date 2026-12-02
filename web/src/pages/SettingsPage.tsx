@@ -105,12 +105,23 @@ export default function SettingsPage() {
                   <strong style={{ fontSize: "0.95rem" }}>{f.label}</strong>
                   {f.synced_with === "earshot" && <span style={syncBadge}>synced with Earshot</span>}
                   <div style={{ fontSize: "0.8rem", color: "#64748b", marginTop: 2 }}>
-                    {f.mode === "local" ? `Local: ${f.local_note ?? ""}` : `Cloud: ${f.cloud_note ?? ""}`}
+                    {f.kind === "switch" ? (f.mode === "local" ? f.local_note : f.cloud_note)
+                      : f.mode === "local" ? `Local: ${f.local_note ?? ""}` : `Cloud: ${f.cloud_note ?? ""}`}
                     {!f.local_available && " (local option coming)"}
                   </div>
                 </div>
                 <div style={{ display: "flex" }}>
-                  {(["local", "cloud"] as AIMode[]).map((m) => {
+                  {f.kind === "switch" ? (["local", "cloud"] as AIMode[]).map((m) => {
+                    const on = f.mode === m;
+                    return (
+                      <button key={m} disabled={saving === f.feature || on}
+                        onClick={() => void setMode(f.feature, m)}
+                        style={{ ...segBtn, ...(on ? segOn : {}),
+                                 borderRadius: m === "local" ? "4px 0 0 4px" : "0 4px 4px 0" }}>
+                        {m === "local" ? "Off" : "On"}
+                      </button>
+                    );
+                  }) : (["local", "cloud"] as AIMode[]).map((m) => {
                     const available = m === "local" ? f.local_available : f.cloud_available;
                     const on = f.mode === m;
                     return (

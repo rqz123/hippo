@@ -1,9 +1,36 @@
 import React, { useEffect, useState } from "react";
-import { listReceipts, getReceipt, confirmReceipt, deleteReceipt, getToken } from "../../lib/api/ourcents";
+import { listReceipts, getReceipt, confirmReceipt, deleteReceipt, getToken, cloudCheckReceipt, CloudCheckResult } from "../../lib/api/ourcents";
 
 const OURCENTS_BASE = `${window.location.protocol}//${window.location.hostname}:8001`;
-const CATEGORIES = ["food", "transportation", "healthcare", "shopping", "entertainment", "utilities", "tools", "other"];
-const DEDUCTION_TYPES = ["none", "business", "medical", "charity", "education", "other"];
+// Must match ExpenseCategory / DeductionType in services/ourcents/models/schema.py.
+const CATEGORIES = ["food", "restaurant", "tools", "maintenance", "utilities", "healthcare", "transportation",
+  "entertainment", "clothing", "education", "other"];
+const DEDUCTION_TYPES = ["none", "home_office", "medical", "business", "charitable", "education"];
+const CLOUD_MODEL = "GPT-5.6 Terra";
+const DOUBT_TEXT: Record<string, string> = {
+  store: "store not recognized",
+  total: "no TOTAL line found, the amount is a guess",
+  date: "no date found",
+};
+
+function doubtsOf(r: { doubts?: string | null }): string[] {
+  return (r.doubts ?? "").split(",").filter(Boolean);
+}
+
+function readByLabel(readBy?: string | null): string {
+  if (!readBy) return "";
+  if (readBy === "local") return "This device (local)";
+  const model = readBy.replace(/^cloud:/, "");
+  return `${model === "gpt-5.6-terra" ? CLOUD_MODEL : model} (cloud)`;
+}
+
+function describeChange(r: CloudCheckResult): string {
+  const changes: string[] = [];
+  if (r.before.merchant_name !== r.after.merchant_name) changes.push(`store "${r.before.merchant_name}" → "${r.after.merchant_name}"`);
+  if ((r.before.purchase_date ?? "").slice(0, 10) !== r.after.purchase_date) changes.push(`date ${r.before.purchase_date?.slice(0, 10)} → ${r.after.purchase_date}`);
+  if (Math.abs((r.before.total_amount ?? 0) - r.after.total_amount) > 0.004) changes.push(`amount ${r.before.total_amount?.toFixed(2)} → ${r.after.total_amount.toFixed(2)}`);
+  return changes.length ? `${CLOUD_MODEL} changed: ${changes.join("; ")}.` : `${CLOUD_MODEL} agrees with the local reading.`;
+}
 
 interface Receipt {
   id: number;
@@ -14,6 +41,8 @@ interface Receipt {
   category: string;
   status: string;
   confidence_score?: number;
+  doubts?: string | null;
+  read_by?: string | null;
   username: string;
 }
 
@@ -71,6 +100,8 @@ export default function Receipts() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [imageBlobUrl, setImageBlobUrl] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState("");  // "" or a progress text
+  const [checkNote, setCheckNote] = useState("");
 
   // editable fields
   const [editMerchant, setEditMerchant] = useState("");
@@ -115,7 +146,45 @@ export default function Receipts() {
     };
   }, [selected?.id]);
 
-  function openDetail(r: Receipt) {
+  const unsure = receipts.filter((r) => doubtsOf(r).length && PENDING.includes(r.status));
+
+  async function checkOne(r: Receipt) {
+    if (!confirm(`Send this receipt photo to OpenAI (${CLOUD_MODEL}) to check it?`)) return;
+    setChecking("Checking…");
+    setCheckNote("");
+    try {
+      const res = await cloudCheckReceipt(r.id);
+      loadReceipts(true);
+      openDetail({ ...r, merchant_name: res.after.merchant_name }, describeChange(res));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Cloud check failed");
+    } finally {
+      setChecking("");
+    }
+  }
+
+  async function checkAllUnsure() {
+    const list = unsure;
+    if (!list.length) return;
+    if (!confirm(`Send ${list.length} unsure receipt photo(s) to OpenAI (${CLOUD_MODEL}) to check them?`)) return;
+    let changed = 0, failed = 0;
+    for (let i = 0; i < list.length; i++) {
+      setChecking(`Checking ${i + 1}/${list.length}…`);
+      try {
+        const res = await cloudCheckReceipt(list[i].id);
+        if (!describeChange(res).includes("agrees")) changed++;
+      } catch {
+        failed++;
+      }
+    }
+    setChecking("");
+    loadReceipts(true);
+    setError(failed ? `${failed} check(s) failed.` : "");
+    alert(`${CLOUD_MODEL} checked ${list.length - failed} receipt(s): ${changed} changed. Review them, then confirm.`);
+  }
+
+  function openDetail(r: Receipt, note = "") {
+    setCheckNote(note);
     setSelected(r);
     setDetail(null);
     setDetailLoading(true);
@@ -215,6 +284,16 @@ export default function Receipts() {
           <button onClick={() => loadReceipts()} style={{ padding: "0.25rem 0.5rem", borderRadius: 4, border: "1px solid #e2e8f0", cursor: "pointer", background: "white", fontSize: "0.85rem" }}>↺</button>
         </div>
 
+        {unsure.length > 0 && (
+          <div style={{ padding: "0.5rem 1rem", borderBottom: "1px solid #fde68a", background: "#fffbeb", fontSize: "0.82rem", color: "#92400e",
+            display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+            <span style={{ flex: 1 }}>⚠ The local reader is unsure of {unsure.length} receipt(s).</span>
+            <button onClick={() => void checkAllUnsure()} disabled={!!checking} style={checkBtn}>
+              {checking || `Check with ${CLOUD_MODEL}`}
+            </button>
+          </div>
+        )}
+
         {error && <p style={{ color: "#ef4444", padding: "0.5rem 1rem", margin: 0, fontSize: "0.85rem" }}>{error}</p>}
 
         {/* List */}
@@ -237,6 +316,9 @@ export default function Receipts() {
               <div style={{ textAlign: "right", flexShrink: 0 }}>
                 <div style={{ fontWeight: 700, fontSize: "0.9rem" }}>${r.total_amount?.toFixed(2)}</div>
                 <StatusBadge status={r.status} />
+                {doubtsOf(r).length > 0 && PENDING.includes(r.status) && (
+                  <div style={{ fontSize: "0.72rem", color: "#b45309", marginTop: 2 }} title={doubtsOf(r).map((d) => DOUBT_TEXT[d] ?? d).join("; ")}>⚠ Unsure</div>
+                )}
               </div>
             </div>
           ))}
@@ -272,6 +354,21 @@ export default function Receipts() {
 
               {detail && (
                 <>
+                  {checkNote && (
+                    <div style={{ padding: "0.5rem 0.6rem", borderRadius: 6, background: "#eef2ff", color: "#3730a3", fontSize: "0.8rem" }}>{checkNote}</div>
+                  )}
+                  {doubtsOf(detail).length > 0 && isPending && (
+                    <div style={{ padding: "0.5rem 0.6rem", borderRadius: 6, background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "0.8rem" }}>
+                      <div style={{ marginBottom: 6 }}>
+                        ⚠ The local reader is unsure: {doubtsOf(detail).map((d) => DOUBT_TEXT[d] ?? d).join("; ")}.
+                        Check the photo, or ask {CLOUD_MODEL} (the photo is sent to OpenAI).
+                      </div>
+                      <button onClick={() => void checkOne(selected)} disabled={!!checking} style={checkBtn}>
+                        {checking || `Check with ${CLOUD_MODEL}`}
+                      </button>
+                    </div>
+                  )}
+
                   {/* Core fields */}
                   <section>
                     <SectionLabel>Receipt Info</SectionLabel>
@@ -285,6 +382,9 @@ export default function Receipts() {
                     </Field>
                     {detail.confidence_score !== undefined && (
                       <Field label="AI Confidence"><span style={{ fontSize: "0.85rem" }}>{Math.round(detail.confidence_score * 100)}%</span></Field>
+                    )}
+                    {detail.read_by && (
+                      <Field label="Read by"><span style={{ fontSize: "0.85rem" }}>{readByLabel(detail.read_by)}</span></Field>
                     )}
                     <Field label="Uploaded by"><span style={{ fontSize: "0.85rem" }}>{detail.username}</span></Field>
                   </section>
@@ -327,7 +427,7 @@ export default function Receipts() {
                       <>
                         <Field label="Deduction Type">
                           <select value={editDeductionType} onChange={(e) => setEditDeductionType(e.target.value)} style={inp} disabled={!isPending}>
-                            {DEDUCTION_TYPES.map((t) => <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>)}
+                            {DEDUCTION_TYPES.map((t) => <option key={t} value={t}>{(t.charAt(0).toUpperCase() + t.slice(1)).replace("_", " ")}</option>)}
                           </select>
                         </Field>
                         <Field label="Evidence">
@@ -410,6 +510,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+const checkBtn: React.CSSProperties = { padding: "0.3rem 0.6rem", borderRadius: 4, border: "1px solid #d97706", background: "white", color: "#b45309", cursor: "pointer", fontSize: "0.8rem", fontWeight: 600 };
 const inp: React.CSSProperties = { width: "100%", padding: "0.3rem 0.45rem", borderRadius: 4, border: "1px solid #e2e8f0", fontSize: "0.85rem", boxSizing: "border-box", background: "white" };
 const th: React.CSSProperties = { padding: "0.3rem 0.4rem", textAlign: "left", fontWeight: 600, color: "#64748b", borderBottom: "1px solid #e2e8f0" };
 const td: React.CSSProperties = { padding: "0.3rem 0.4rem", color: "#1e293b", verticalAlign: "top" };
