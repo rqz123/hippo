@@ -143,3 +143,23 @@ def test_web_trigger_is_normalised():
     b = T._normalize_trigger({"fire_at": "2030-12-05T18:00:00", "timezone": "America/Los_Angeles",
                               "remind_before_min": 30})
     assert b["event_at"] == "2030-12-06T02:00:00+00:00" and b["fire_at"] == "2030-12-06T01:30:00+00:00"
+
+
+# ── deleting a thread: its links go, Brain is told to forget it ─────
+
+@pytest.mark.asyncio
+async def test_thread_delete_removes_links_and_tells_brain(db):
+    _thread(db, 1, "Old note")
+    _thread(db, 2, "Other note")
+    with db.connect() as conn:
+        conn.execute(insert(database.thread_links).values(id="l1", thread_id="t1", linked_thread_id="t2",
+                                                          createdAt="2026-12-01"))
+        conn.commit()
+    with patch.object(T, "forget_threads") as told:
+        resp = await hippo_execute(_req("thread_delete", {"short_id": 1, "confirmed": True}))
+    assert "deleted" in resp.message
+    told.assert_called_once()
+    assert told.call_args.args[0] == ["t1"]
+    with db.connect() as conn:
+        assert conn.execute(select(database.thread_links)).first() is None
+        assert [r[0] for r in conn.execute(select(database.threads.c.id))] == ["t2"]

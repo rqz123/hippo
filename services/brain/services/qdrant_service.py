@@ -361,3 +361,49 @@ def reindex_in_background(mode: str) -> None:
             _reindex_lock.release()
 
     threading.Thread(target=run, daemon=True, name=f"reindex-{mode}").start()
+
+
+# ── Forgetting deleted threads ───────────────────────────────────────────────
+
+_THREAD_COLLECTIONS = [collection("threads_all", m) for m in ("cloud", "local")]
+
+
+def _existing(client) -> set[str]:
+    return {c.name for c in client.get_collections().collections}
+
+
+def delete_threads(thread_ids: list[str]) -> int:
+    """Remove the memory points of these threads from every mode's collection."""
+    if not get_settings().qdrant_enabled or not thread_ids:
+        return 0
+    from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchAny
+    removed = 0
+    client = _get_client()
+    for name in _THREAD_COLLECTIONS:
+        if name not in _existing(client):
+            continue
+        flt = Filter(must=[FieldCondition(key="thread_id", match=MatchAny(any=list(thread_ids)))])
+        before = client.count(name).count
+        client.delete(name, points_selector=FilterSelector(filter=flt))
+        client.delete(name, points_selector=[_stable_uuid(t) for t in thread_ids])
+        removed += before - client.count(name).count
+    return removed
+
+
+def stored_thread_ids() -> set[str]:
+    """Thread ids that have memory points (any mode)."""
+    if not get_settings().qdrant_enabled:
+        return set()
+    client = _get_client()
+    found: set[str] = set()
+    for name in _THREAD_COLLECTIONS:
+        if name not in _existing(client):
+            continue
+        offset = None
+        while True:
+            points, offset = client.scroll(name, limit=256, offset=offset, with_payload=["thread_id"],
+                                           with_vectors=False)
+            found.update(p.payload.get("thread_id") for p in points if p.payload.get("thread_id"))
+            if offset is None:
+                break
+    return found

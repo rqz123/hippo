@@ -36,13 +36,17 @@ logger = logging.getLogger("hippo.telegram")
 
 _MAX_TEXT = 4096
 _OFFSET_KEY = "telegram_offset"
+# The menu: what a family uses every day. Other commands (/earshot, /invite, /users, …)
+# still work and are listed by /help.
 _COMMANDS = [
+    ("today", "Today's schedule"),
+    ("tomorrow", "Tomorrow's schedule"),
+    ("week", "This week's schedule"),
+    ("upcoming", "All coming reminders"),
+    ("spent", "Spending this month and year"),
+    ("threads", "My latest notes"),
+    ("find", "Search notes"),
     ("help", "What Hippo can do"),
-    ("threads", "My latest threads"),
-    ("find", "Search threads"),
-    ("invite", "Invite a family member (admin)"),
-    ("earshot", "Pair the Earshot voice device"),
-    ("cancel", "Cancel the current question"),
 ]
 
 

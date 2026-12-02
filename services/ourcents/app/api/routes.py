@@ -164,6 +164,24 @@ def get_dashboard(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
 
+@router.get("/dashboard/stats")
+def get_dashboard_stats(
+    year: Optional[int] = None,
+    month: Optional[int] = None,
+    include_pending: bool = False,
+    payload: TokenPayload = Depends(verify_token),
+    db=Depends(get_db),
+):
+    """Counts and totals for a year or one month: by month, by year, by category, by store."""
+    from services.dashboard_service import receipt_stats
+    family_id = payload.family_id
+    if family_id is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No family context in token")
+    if month is not None and not 1 <= month <= 12:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="month must be 1-12")
+    return receipt_stats(db, family_id, year, month, include_pending)
+
+
 @router.get("/dashboard/summary")
 def get_dashboard_summary(
     payload: TokenPayload = Depends(verify_token),
@@ -608,6 +626,7 @@ def capabilities():
             {"intent": "add_income", "description": "Record income"},
             {"intent": "get_balance", "description": "Query this month's balance"},
             {"intent": "monthly_report", "description": "Monthly spending report"},
+            {"intent": "spending_summary", "description": "Receipts and spending this month and this year"},
             {
                 "intent": "set_budget",
                 "description": "Set a monthly spending budget for a category",
@@ -645,6 +664,30 @@ async def hippo_execute(req: HippoExecuteRequest, db=Depends(get_db), file_stora
     family_id = row["family_id"]
     user_id = row["user_id"]
     dash_svc = DashboardService(db)
+
+    if req.intent == "spending_summary":
+        from services.dashboard_service import receipt_stats
+        today = date.today()
+        month = receipt_stats(db, family_id, today.year, today.month)
+        year = receipt_stats(db, family_id, today.year)
+        cur = "USD"
+
+        def line(label, st):
+            return f"{label}: {_fmt_amount(st['summary']['total'], cur)} ({st['summary']['count']} receipts)"
+
+        lines = [line(today.strftime("%B %Y"), month), line(f"{today.year} so far", year)]
+        cats = [c for c in year["by_category"] if c["total"]][:4]
+        if cats:
+            lines.append("Top categories this year: " + ", ".join(
+                f"{c['category'].capitalize()} {_fmt_amount(c['total'], cur)}" for c in cats))
+        busy = [m for m in year["by_month"] if m["count"]]
+        if busy:
+            lines.append("Per month: " + " · ".join(
+                f"{date(today.year, m['month'], 1):%b} {_fmt_amount(m['total'], cur)}" for m in busy[-6:]))
+        if year["waiting_for_confirmation"]:
+            lines.append(f"⚠️ {year['waiting_for_confirmation']} receipt(s) waiting for confirmation "
+                         "(not counted) — web app → Receipts.")
+        return HippoExecuteResponse(request_id=req.request_id, status="success", message="\n".join(lines))
 
     if req.intent == "get_balance":
         try:

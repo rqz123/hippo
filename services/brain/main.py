@@ -54,6 +54,12 @@ async def lifespan(_app: FastAPI):
     _scheduler.add_job(scan_awaiting_timeouts, "interval", seconds=60, id="awaiting_timeouts")
     _scheduler.add_job(run_proactive_nudge_all, "cron", hour=9, minute=0, id="proactive_nudge")
     _scheduler.add_job(update_geofence_heartbeat, "interval", seconds=300, id="geofence_heartbeat")
+    # Forget memory of threads deleted while Brain was not listening: shortly after start, then daily.
+    from datetime import datetime, timedelta, timezone
+    from services.forget import prune_deleted_threads
+    _scheduler.add_job(prune_deleted_threads, "date", run_date=datetime.now(timezone.utc) + timedelta(seconds=60),
+                       id="prune_deleted_threads_start")
+    _scheduler.add_job(prune_deleted_threads, "cron", hour=4, minute=0, id="prune_deleted_threads")
     _scheduler.start()
     logger.info("Brain service started — scheduler running")
 

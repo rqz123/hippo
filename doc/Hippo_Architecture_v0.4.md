@@ -97,6 +97,12 @@ fills the trigger. `fire_at` = when Brain reminds, `event_at` = when the thing h
   (web Threads → Schedule) and Telegram get_schedule ("what's on tomorrow / this week",
   "这周有什么安排") use it. The web "Add to Schedule" saves a thread with a trigger.
 - The old `reminders` table is migrated into threads and dropped at Thread's start (2026-12-01).
+- Deleting a thread (web, Telegram "delete thread #N", admin clear) also deletes its links and
+  tells Brain (`event_action: DELETE`, `entity_type: thread`); Brain removes its memory points in
+  every mode, its weavings and its active-pool node (`brain/services/forget.py`). Brain also
+  compares its memory with `GET /api/thread/hippo/thread-ids` 60 s after start and daily at 4:00.
+- Telegram menu: /today /tomorrow /week /upcoming /spent /threads /find /help; schedule replies
+  carry Today / Tomorrow / This week buttons.
 
 ### Brain reminders
 

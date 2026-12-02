@@ -56,6 +56,10 @@ def ingest_event(
             args=(event,),
             daemon=True,
         ).start()
+    elif action == "DELETE" and event.get("entity_type") == "thread":
+        import threading
+        from services.forget import forget_threads
+        threading.Thread(target=forget_threads, args=(list(event.get("entity_ids") or []),), daemon=True).start()
     elif action == "INVALIDATE":
         logger.info("INVALIDATE event received for entity %s (deferred to v1.1)", event.get("entity_id"))
     elif action == "USER_CORRECTION":

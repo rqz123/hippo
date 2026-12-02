@@ -40,3 +40,9 @@ def get_family_nodes(family_id: str) -> list[dict]:
 def size() -> int:
     with _lock:
         return len(_pool)
+
+
+def remove(node_ids: list[str]) -> None:
+    with _lock:
+        for n in node_ids:
+            _pool.pop(n, None)

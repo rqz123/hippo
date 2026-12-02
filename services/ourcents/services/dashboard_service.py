@@ -344,3 +344,65 @@ class DashboardService:
                         """, (family_id, start_date.date().isoformat(), end_date.date().isoformat()))
             
             return [dict(row) for row in cursor.fetchall()]
+
+
+# Statuses counted by the dashboard: confirmed receipts, and (on request) the ones read but not yet
+# confirmed. Duplicates, rejected and failed ones never count.
+_CONFIRMED = ("confirmed",)
+_WITH_PENDING = ("confirmed", "pending", "pending_confirmation")
+
+
+def receipt_stats(db: Database, family_id: int, year: int | None = None, month: int | None = None,
+                  include_pending: bool = False) -> Dict:
+    """Totals and counts for a year (or one month of it): by month, by year, by category, by store."""
+    statuses = _WITH_PENDING if include_pending else _CONFIRMED
+    marks = ",".join("?" * len(statuses))
+    base = f"family_id = ? AND status IN ({marks})"
+    params = (family_id, *statuses)
+    with db.get_connection() as conn:
+        years = [dict(r) for r in conn.execute(f"""
+            SELECT CAST(strftime('%Y', purchase_date) AS INTEGER) AS year,
+                   COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS total
+            FROM receipts WHERE {base} GROUP BY year ORDER BY year DESC""", params)]
+        if year is None:
+            year = years[0]["year"] if years else datetime.now().year
+        scope = base + " AND strftime('%Y', purchase_date) = ?"
+        scope_params = (*params, f"{year:04d}")
+        by_month = {r["month"]: dict(r) for r in conn.execute(f"""
+            SELECT CAST(strftime('%m', purchase_date) AS INTEGER) AS month,
+                   COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS total
+            FROM receipts WHERE {scope} GROUP BY month""", scope_params)}
+        if month:
+            scope += " AND strftime('%m', purchase_date) = ?"
+            scope_params = (*scope_params, f"{month:02d}")
+        summary = dict(conn.execute(f"""
+            SELECT COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS total,
+                   COALESCE(AVG(total_amount), 0) AS average,
+                   SUM(status != 'confirmed') AS unconfirmed
+            FROM receipts WHERE {scope}""", scope_params).fetchone())
+        summary["unconfirmed"] = summary["unconfirmed"] or 0
+        summary["deductible"] = conn.execute(f"""
+            SELECT COALESCE(SUM(rd.amount), 0) FROM receipt_deductions rd
+            JOIN receipts r ON r.id = rd.receipt_id
+            WHERE rd.is_deductible = 1 AND r.id IN (SELECT id FROM receipts WHERE {scope})""",
+            scope_params).fetchone()[0]
+        by_category = [dict(r) for r in conn.execute(f"""
+            SELECT category, COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS total
+            FROM receipts WHERE {scope} GROUP BY category ORDER BY total DESC""", scope_params)]
+        stores = [dict(r) for r in conn.execute(f"""
+            SELECT merchant_name, COUNT(*) AS count, COALESCE(SUM(total_amount), 0) AS total
+            FROM receipts WHERE {scope} GROUP BY merchant_normalized ORDER BY total DESC LIMIT 10""",
+            scope_params)]
+        recent = [dict(r) for r in conn.execute(f"""
+            SELECT id, merchant_name, purchase_date, total_amount, category, status
+            FROM receipts WHERE {scope} ORDER BY purchase_date DESC, id DESC LIMIT 10""", scope_params)]
+        pending_total = conn.execute(
+            "SELECT COUNT(*) FROM receipts WHERE family_id = ? AND status IN ('pending', 'pending_confirmation')",
+            (family_id,)).fetchone()[0]
+    return {
+        "year": year, "month": month, "include_pending": include_pending,
+        "summary": summary,
+        "by_month": [by_month.get(m, {"month": m, "count": 0, "total": 0}) for m in range(1, 13)],
+        "by_year": years, "by_category": by_category, "top_stores": stores, "recent": recent,
+        "waiting_for_confirmation": pending_total,
+    }

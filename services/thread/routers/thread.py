@@ -24,6 +24,7 @@ from models import (
 )
 from services.parser import parse_reminder, compute_next_fire, parse_relative, parse_absolute, parse_english
 from services import schedule as schedule_view
+from services.brain_notify import forget_threads
 
 router = APIRouter()
 verify_token = make_verify_token("/api/auth/login")
@@ -242,8 +243,9 @@ async def delete_thread(thread_id: str, _: TokenPayload = Depends(verify_token))
         row = conn.execute(select(threads).where(threads.c.id == thread_id)).mappings().first()
         if row is None:
             raise HTTPException(status_code=404, detail="Thread not found")
-        conn.execute(delete(threads).where(threads.c.id == thread_id))
+        _delete_threads(conn, [thread_id])
         conn.commit()
+    forget_threads([thread_id], row.get("familyId"))
 
 
 class SnoozeTriggerRequest(BaseModel):
@@ -496,6 +498,20 @@ async def list_hippo_threads(user_id: str):
 # ASI (Hippo Service Interface) endpoints
 # ─────────────────────────────────────────────────────
 
+def _delete_threads(conn, ids: list[str]) -> None:
+    """Delete threads and their links (Brain is told separately: forget_threads)."""
+    conn.execute(delete(thread_links).where(
+        thread_links.c.thread_id.in_(ids) | thread_links.c.linked_thread_id.in_(ids)))
+    conn.execute(delete(threads).where(threads.c.id.in_(ids)))
+
+
+@router.get("/hippo/thread-ids", dependencies=[Depends(_verify_hippo_key)])
+async def all_thread_ids():
+    """Every thread id that exists: Brain forgets the memory of any other."""
+    with engine.connect() as conn:
+        return {"ids": [r[0] for r in conn.execute(select(threads.c.id))]}
+
+
 def _next_short_id(conn, uid: str) -> int:
     max_sid = conn.execute(
         select(func.max(threads.c.shortId)).where(threads.c.triggerSource == uid)
@@ -507,9 +523,11 @@ def _next_short_id(conn, uid: str) -> int:
 async def admin_clear_threads():
     """Clear all threads (dev/test only)."""
     with engine.connect() as conn:
+        ids = [r[0] for r in conn.execute(select(threads.c.id))]
         conn.execute(delete(thread_links))
         conn.execute(delete(threads))
         conn.commit()
+    forget_threads(ids)
 
 
 class HippoExecuteRequest(BaseModel):
@@ -1286,8 +1304,9 @@ async def hippo_execute(req: HippoExecuteRequest):
                 message=f"🗑 Delete Thread #{display_sid}?\n\"{preview}\"\n\nReply yes to confirm.",
             )
         with engine.connect() as conn:
-            conn.execute(delete(threads).where(threads.c.id == row["id"]))
+            _delete_threads(conn, [row["id"]])
             conn.commit()
+        forget_threads([row["id"]], req.family_id)
         return HippoExecuteResponse(
             request_id=req.request_id, status="success",
             message=f"✅ Thread #{display_sid} deleted.",

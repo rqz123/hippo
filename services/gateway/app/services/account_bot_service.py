@@ -32,7 +32,7 @@ from sqlmodel import Session
 
 import app.repositories.account_repository as repo
 from app.core.config import get_settings
-from app.channels.base import Inbound, Outbound
+from app.channels.base import Action, Inbound, Outbound
 from app.models.account import HippoUser
 
 logger = logging.getLogger("hippo.bot")
@@ -49,13 +49,16 @@ Reply = Optional[Union[str, Outbound]]
 HELP_USER = """\
 🤵 Hippo — what I can do
 
-• Reminders: "remind me at 9pm to call mom" · "every Monday at 8am team meeting"
+• Schedule: "lunch with Anna tomorrow at 12pm" (reminded 30 min before) · "remind me at 9pm to call mom"
 • Notes/Threads: "note: dentist on Tuesday" · "note: wifi password is …"
 • Expenses: "spent $35 on lunch" · send a photo of a receipt 📷
 • Voice: send a voice message 🎙
 • Anything else: just ask. Chinese works as well as English.
 
-Commands: /threads · /find <word> · /thread get #id · /earshot · /cancel"""
+Schedule: /today · /tomorrow · /week · /upcoming — or ask "what's on Friday?"
+Money: /spent
+Notes: /threads · /find <word> · /thread get #id
+Other: /earshot · /cancel"""
 
 HELP_ADMIN = """
 
@@ -325,7 +328,31 @@ def _thread(session: Session, inbound: Inbound, user: HippoUser, intent: str, en
     return resp.get("message", "") or "Done."
 
 
-def _dispatch_thread_command(session: Session, inbound: Inbound, user: HippoUser, cmd: str, arg: str) -> Optional[str]:
+_SCHEDULE_CMDS = {"/today": "today", "/tomorrow": "tomorrow", "/week": "week"}
+
+
+def schedule_actions(current: Optional[str]) -> list[Action]:
+    """Buttons under a schedule: the other days."""
+    days = [("Today", "today"), ("Tomorrow", "tomorrow"), ("This week", "week")]
+    return [Action(label=label, intent="get_schedule", entities={"date": d})
+            for label, d in days if d != (current or "today")]
+
+
+def _dispatch_thread_command(session: Session, inbound: Inbound, user: HippoUser, cmd: str, arg: str) -> Reply:
+    if cmd in _SCHEDULE_CMDS:
+        when = _SCHEDULE_CMDS[cmd]
+        text = _thread(session, inbound, user, "get_schedule", {"date": when})
+        return Outbound(text, actions=schedule_actions(when), by="command")
+    if cmd == "/upcoming":
+        return _thread(session, inbound, user, "list_reminders", {})
+    if cmd == "/spent":
+        from app.services.dispatch_service import build_payload, call_service, get_registry
+        service = get_registry().find_service("spending_summary")
+        if service is None:
+            return "OurCents is not available right now."
+        resp = call_service(service, build_payload(user, "spending_summary", {}, inbound.source,
+                                                   inbound.conversation_id), timeout=12.0)
+        return (resp or {}).get("message") or "⚠️ OurCents error. Please try again."
     if cmd == "/note":
         cmd = "/thread"
     if cmd == "/threads":

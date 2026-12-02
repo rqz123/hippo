@@ -220,7 +220,11 @@ def _handle_fresh(ctx: _Ctx, result: dict, original_text: str = '', by: str = 'i
         save_pending(ctx.key, intent, entities, service)
     elif resp.get('status') == 'success':
         _broadcast_create_event(ctx, intent, entities, resp)
-    return _from_resp(resp, by=by)
+    outs = _from_resp(resp, by=by)
+    if intent == 'get_schedule' and outs and not outs[0].actions:
+        from app.services.account_bot_service import schedule_actions
+        outs[0].actions = schedule_actions(entities.get('date'))
+    return outs
 
 
 def _handle_followup(ctx: _Ctx, pending: PendingSession, text: str) -> list[Outbound]:

@@ -105,6 +105,30 @@ export function getDashboard(period = "month") {
   return request<Record<string, unknown>>(`/api/ourcents/dashboard?period=${period}`);
 }
 
+export interface StatRow { count: number; total: number }
+
+export interface DashboardStats {
+  year: number;
+  month: number | null;
+  include_pending: boolean;
+  summary: StatRow & { average: number; unconfirmed: number; deductible: number };
+  by_month: (StatRow & { month: number })[];
+  by_year: (StatRow & { year: number })[];
+  by_category: (StatRow & { category: string })[];
+  top_stores: (StatRow & { merchant_name: string })[];
+  recent: { id: number; merchant_name: string; purchase_date: string; total_amount: number; category: string; status: string }[];
+  waiting_for_confirmation: number;
+}
+
+/** Totals and counts for a year, or one month of it (month = null: the whole year). */
+export function getDashboardStats(year: number | null, month: number | null, includePending: boolean) {
+  const q = new URLSearchParams();
+  if (year) q.set("year", String(year));
+  if (month) q.set("month", String(month));
+  if (includePending) q.set("include_pending", "true");
+  return request<DashboardStats>(`/api/ourcents/dashboard/stats?${q}`);
+}
+
 export function getDashboardSummary() {
   return request<Record<string, unknown>>("/api/ourcents/dashboard/summary");
 }
