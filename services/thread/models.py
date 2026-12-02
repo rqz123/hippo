@@ -60,3 +60,10 @@ class ThreadUpdate(BaseModel):
     status: Literal["active", "sleeping", "archived"]
 
 
+class ThreadEdit(BaseModel):
+    """A correction made by a person (web): any field left out stays as it is."""
+    title: Optional[str] = None
+    content: Optional[str] = None
+    people: Optional[list[str]] = None
+
+

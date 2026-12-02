@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { AIMode, AIOverview, EarshotState, HippoOverview, ChannelStatus, aiSettings, fetchOverview } from "../lib/api/gateway";
+import { AIMode, AIOverview, EarshotState, HippoOverview, ChannelStatus, aiSettings, fetchOverview, knownNames } from "../lib/api/gateway";
 
 export default function SettingsPage() {
   const isAdmin = !!localStorage.getItem("hippo_token");
@@ -8,6 +8,8 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [names, setNames] = useState("");
+  const [namesNote, setNamesNote] = useState("");
 
   async function load() {
     setLoading(true);
@@ -26,6 +28,7 @@ export default function SettingsPage() {
   useEffect(() => {
     if (!isAdmin) return;
     void load();
+    knownNames.get().then((r) => setNames(r.names.join("\n"))).catch(() => {});
     const t = setInterval(() => { aiSettings.get().then(setAi).catch(() => {}); }, 5000);  // Earshot changes live
     return () => clearInterval(t);
   }, []);
@@ -42,6 +45,17 @@ export default function SettingsPage() {
     }
   }
 
+  async function saveNames() {
+    setNamesNote("Saving…");
+    try {
+      const r = await knownNames.set(names.split("\n"));
+      setNames(r.names.join("\n"));
+      setNamesNote("Saved");
+    } catch (e: unknown) {
+      setNamesNote(e instanceof Error ? e.message : "Failed to save");
+    }
+  }
+
   const devices = Object.entries(ai?.earshot_devices ?? {});
 
   const telegram = overview?.channels.telegram;
@@ -50,7 +64,6 @@ export default function SettingsPage() {
 
   return (
     <div style={{ padding: "1.5rem", maxWidth: 620 }}>
-      <h2 style={{ marginTop: 0 }}>Channels & AI</h2>
 
       <section style={sectionStyle}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -136,6 +149,19 @@ export default function SettingsPage() {
                 </div>
               </div>
             ))}
+          </div>
+          <div style={{ marginTop: 14 }}>
+            <strong style={{ fontSize: "0.95rem" }}>Names Hippo should know</strong>
+            <div style={{ fontSize: "0.8rem", color: "#64748b", margin: "2px 0 6px" }}>
+              Used by the cloud fix of voice messages, so a name said in English is written right. One per line, e.g.
+              "Anna李 (Anna Li, the speaker's wife)". Family members are included automatically.
+            </div>
+            <textarea value={names} onChange={(e) => { setNames(e.target.value); setNamesNote(""); }} rows={4}
+              style={{ width: "100%", boxSizing: "border-box", padding: 8, borderRadius: 6, border: "1px solid #e2e8f0", fontSize: "0.9rem" }} />
+            <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 6 }}>
+              <button onClick={() => void saveNames()} style={ghostBtn}>Save names</button>
+              <span style={{ fontSize: "0.8rem", color: "#64748b" }}>{namesNote}</span>
+            </div>
           </div>
         </section>
       )}

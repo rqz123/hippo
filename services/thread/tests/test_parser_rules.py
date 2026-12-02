@@ -47,3 +47,18 @@ def test_day_part_without_an_hour():
     r = parse_vague("今晚提醒我锁门", NOW)
     assert r["title"] == "锁门" and _local(r) == "11-30 20:00"
     assert _local(parse_vague("tomorrow morning call mom", NOW)) == "12-01 08:00"
+
+
+def test_date_only():
+    from datetime import date
+    from services.parser import parse_date_only
+    now = datetime(2026, 12, 1, 17, 0)  # a Tuesday
+    assert parse_date_only("Anna李下周四，也就是12/10号，从北京回到美国", now) == date(2026, 12, 10)
+    assert parse_date_only("下周四十二月十号从北京回家", now) == date(2026, 12, 10)
+    assert parse_date_only("下周四回家", now) == date(2026, 12, 10)
+    assert parse_date_only("周五开会", now) == date(2026, 12, 4)
+    assert parse_date_only("Mom flies in on Friday", now) == date(2026, 12, 4)
+    assert parse_date_only("dentist Jan 5", now) == date(2027, 1, 5)
+    assert parse_date_only("明天去看牙医", now) == date(2026, 12, 2)
+    assert parse_date_only("今天好累", now) == date(2026, 12, 1)
+    assert parse_date_only("no day here", now) is None

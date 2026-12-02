@@ -107,15 +107,41 @@ VALID_INTENTS = {
 _FUTURE_MARKERS = ['明天', '下周', '下个月', 'tomorrow', 'next week', 'next month', '以后', '将来', '要交', '需要付', 'need to pay', 'will pay', 'remind me to pay']
 
 
+_CN_N = '零一二两三四五六七八九十'
+_DATED = re.compile(
+    rf"下个?(?:周|星期|礼拜)[一二三四五六日天1-7]|(?:这|本)?(?:周|星期|礼拜)[一二三四五六日天1-7]|大后天|后天|明天|明早|明晚"
+    rf"|(?:\d{{1,2}}|[{_CN_N}]{{1,3}})\s*月\s*(?:\d{{1,2}}|[{_CN_N}]{{1,3}})\s*[日号號]|(?<![\d/])(?:1[0-2]|0?[1-9])/(?:3[01]|[12]\d|0?[1-9])(?![\d/])"
+    r"|\btomorrow\b|\bnext\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|week)\b"
+    r"|\bon\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b",
+    re.IGNORECASE)
+_QUESTION = re.compile(
+    r"[?？]|吗|呢|什么|几点|哪|有没有|是不是|怎么|怎样|如何|多少|为什么|能不能|可不可以"
+    r"|\b(?:what|when|where|which|who|how|is there|are there|do i|did i|any)\b", re.IGNORECASE)
+
+
 def _keyword_detect(text: str) -> Optional[dict]:
     t = text.lower()
     for keywords, intent in KEYWORD_MAP:
         if any(k in t for k in keywords):
             # Guard: expense/income keywords paired with future markers → add_thread instead
             if intent in ('add_expense', 'add_income') and any(m in t for m in _FUTURE_MARKERS):
-                return {'intent': 'add_thread', 'entities': _extract_entities(t, 'add_thread')}
-            return {'intent': intent, 'entities': _extract_entities(t, intent)}
+                intent = 'add_thread'
+            return {'intent': intent, 'entities': _original_case(text, _extract_entities(t, intent))}
     return None
+
+
+def _original_case(text: str, entities: dict) -> dict:
+    """Entities are read from the lower-cased message; free text (a note, a search) keeps the
+    user's own capitals ("David Zhang", not "david zhang")."""
+    low = text.lower()
+    for key in ('content', 'query', 'title'):
+        v = entities.get(key)
+        if isinstance(v, str) and v and len(low) == len(text):
+            i = low.find(v)
+            if i >= 0:
+                entities[key] = text[i:i + len(v)]
+    return entities
 
 
 def _extract_entities(text: str, intent: str) -> dict:
@@ -560,6 +586,11 @@ def _detect(text: str) -> Optional[dict]:
     by_rules = _keyword_detect(text)
     if by_rules is not None:
         return by_rules
+
+    # A statement that names a day is a plan: a thread Thread puts on the schedule ("Anna下周四，
+    # 也就是12/10号，从北京回到美国"). The small local model read such messages as small talk.
+    if _DATED.search(text) and not _QUESTION.search(text) and len(text.strip()) >= 6:
+        return {'intent': 'add_thread', 'entities': {'content': text.strip()}}
 
     from app.core.config import get_settings
     if get_settings().chat_api_key or ai_mode() == "local":

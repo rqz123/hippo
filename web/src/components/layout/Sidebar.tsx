@@ -5,23 +5,11 @@ type NavChild = { label: string; path: string; adminOnly?: boolean };
 type NavItem = { label: string; icon: string; path?: string; adminOnly?: boolean; children?: NavChild[] };
 
 const NAV_ITEMS: NavItem[] = [
-  { label: "OurCents", icon: "💰", children: [
-    { label: "Dashboard", path: "/ourcents/dashboard" },
-    { label: "Upload Receipts", path: "/ourcents/upload" },
-    { label: "Receipts", path: "/ourcents/receipts" },
-  ]},
-  { label: "Threads", icon: "🔔", children: [
-    { label: "Dashboard", path: "/nudge/dashboard" },
-    { label: "Add to Schedule", path: "/nudge/add" },
-  ]},
-  { label: "Brain", icon: "🧠", children: [
-    { label: "Knowledge Graph", path: "/brain/graph" },
-  ]},
+  { label: "OurCents", icon: "💰", path: "/ourcents" },
+  { label: "Threads", icon: "🔔", path: "/nudge" },
+  { label: "Brain", icon: "🧠", path: "/brain" },
   { label: "Conversations", icon: "💬", path: "/conversations", adminOnly: true },
-  { label: "Settings", icon: "⚙", children: [
-    { label: "Channels & AI", path: "/settings" },
-    { label: "Family & Users", path: "/settings/family", adminOnly: true },
-  ]},
+  { label: "Settings", icon: "⚙", path: "/settings" },
   { label: "Logs", icon: "📋", path: "/logs", adminOnly: true },
 ];
 

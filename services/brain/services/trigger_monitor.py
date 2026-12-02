@@ -139,10 +139,15 @@ def _event_line(thread: dict) -> str | None:
             event = event.replace(tzinfo=timezone.utc)
     except ValueError:
         return None
+    name = thread.get("title") or thread.get("content", "")
+    if t.get("all_day"):  # reminded the evening before: "Tomorrow (Thu 12/10): Anna …"
+        local = event.astimezone(ZoneInfo(_TZ))
+        days = (local.date() - datetime.now(ZoneInfo(_TZ)).date()).days
+        label = {0: "Today", 1: "Tomorrow"}.get(days, local.strftime("%A"))
+        return f"{label} ({local:%a %-m/%-d}): {name}"
     minutes = round((event - datetime.now(timezone.utc)).total_seconds() / 60)
     when = event.astimezone(ZoneInfo(_TZ)).strftime("%-I:%M %p")
     soon = f" (in {minutes} min)" if 0 < minutes <= 120 else ""
-    name = thread.get("title") or thread.get("content", "")
     return f"{name} — at {when}{soon}"
 
 

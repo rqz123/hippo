@@ -32,6 +32,14 @@ FEATURES: dict[str, dict] = {
              "synced": "earshot", "local_note": "Earshot's Qwen (this device)", "cloud_note": "OpenAI"},
     "stt": {"label": "Telegram voice to text", "local": True, "cloud": True, "default": "local",
             "local_note": "Earshot's speech recognizer (this device)", "cloud_note": "OpenAI gpt-4o-mini-transcribe"},
+    # A switch: "cloud" = on. The local recognizer turns English words and names into Chinese
+    # sound-alikes ("Anna李" -> "安娜里"); GPT-5.6 Terra fixes the text (2026-12-01: right in
+    # both test messages). Only the recognized text is sent, never the audio.
+    "voice_fix": {"label": "Cloud fix of voice messages", "kind": "switch", "local": True, "cloud": True,
+                  "default": "cloud",
+                  "local_note": "Off: voice messages as the local recognizer heard them",
+                  "cloud_note": "On: the recognized text (not the audio) is corrected by OpenAI GPT-5.6 Terra, "
+                                "using the names Hippo knows"},
     "vision": {"label": "Receipt reading", "local": True, "cloud": True, "default": "local",
                "local_note": "OCR on this device + Earshot's Qwen", "cloud_note": "OpenAI GPT-5.6 Terra"},
     # A switch, not a choice of reader: "local" = off, "cloud" = on. Off: the receipts the local

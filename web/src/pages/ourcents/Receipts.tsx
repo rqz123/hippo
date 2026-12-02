@@ -248,14 +248,14 @@ export default function Receipts() {
   const isPending = selected ? PENDING.includes(selected.status) : false;
 
   return (
-    <div style={{ display: "flex", height: "100vh", overflow: "hidden" }}>
+    <div style={{ display: "flex", height: "100%", overflow: "hidden" }}>
 
       {/* ── Left: receipt list ──────────────────────────── */}
       <div style={{ width: selected ? 320 : "100%", flexShrink: 0, borderRight: "1px solid #e2e8f0", display: "flex", flexDirection: "column", overflow: "hidden" }}>
 
         {/* Toolbar */}
         <div style={{ padding: "0.9rem 1rem", borderBottom: "1px solid #e2e8f0", display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
-          <h2 style={{ margin: 0, fontSize: "1.05rem", flex: 1 }}>Receipts</h2>
+          <span style={{ flex: 1 }} />
 
           {/* Date range segmented control */}
           <div style={{ display: "flex", borderRadius: 4, border: "1px solid #e2e8f0", overflow: "hidden" }}>

@@ -1,6 +1,6 @@
-import { useState, useMemo } from "react";
+import React, { useState, useMemo } from "react";
 import type { Thread, AckStatus } from "../../lib/types/nudge";
-import { deleteThread } from "../../lib/api/nudge";
+import { deleteThread, editThread } from "../../lib/api/nudge";
 
 const TZ = "America/Los_Angeles";
 
@@ -51,6 +51,33 @@ const TRIGGER_ICON: Record<string, string> = {
 
 function ThreadRow({ thread, onRefresh }: { thread: Thread; onRefresh: () => void }) {
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState("");
+  const [content, setContent] = useState("");
+  const [people, setPeople] = useState("");
+
+  function startEdit() {
+    setTitle(thread.title ?? "");
+    setContent(thread.content);
+    setPeople((thread.entities?.people ?? []).join(", "));
+    setEditing(true);
+  }
+
+  async function saveEdit() {
+    setBusy(true);
+    try {
+      await editThread(thread.id, {
+        title, content,
+        people: people.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+      });
+      setEditing(false);
+      onRefresh();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "Failed to save");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleDelete() {
     if (!confirm("Delete this thread?")) return;
@@ -100,6 +127,7 @@ function ThreadRow({ thread, onRefresh }: { thread: Thread; onRefresh: () => voi
             </span>
           )}
           <span style={styles.date}>{formatThreadDate(thread.createdAt)}</span>
+          <button onClick={startEdit} disabled={busy || editing} title="Edit" style={styles.deleteBtn}>✎</button>
           <button
             onClick={handleDelete}
             disabled={busy}
@@ -111,7 +139,28 @@ function ThreadRow({ thread, onRefresh }: { thread: Thread; onRefresh: () => voi
         </div>
       </div>
 
-      <p style={styles.content}>{thread.content}</p>
+      {editing ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, margin: "6px 0" }}>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" style={editInput} />
+          <textarea value={content} onChange={(e) => setContent(e.target.value)} rows={3} style={editInput} />
+          <input value={people} onChange={(e) => setPeople(e.target.value)} placeholder="People (comma separated)" style={editInput} />
+          <div style={{ fontSize: 12, color: "#64748b" }}>
+            A day or time in the text (e.g. "next Thursday", "12/10 at 3pm") puts a note without a time on the schedule.
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button onClick={() => void saveEdit()} disabled={busy || !content.trim()}
+              style={{ padding: "4px 12px", borderRadius: 6, border: "none", background: "#6366f1", color: "white", cursor: "pointer", fontSize: 13 }}>
+              {busy ? "Saving…" : "Save"}
+            </button>
+            <button onClick={() => setEditing(false)} disabled={busy}
+              style={{ padding: "4px 12px", borderRadius: 6, border: "1px solid #e2e8f0", background: "white", cursor: "pointer", fontSize: 13 }}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <p style={styles.content}>{thread.content}</p>
+      )}
 
       {hasTrigger && trigger?.fire_at && (
         <div style={{ fontSize: 12, color: "#6b7280" }}>
@@ -365,4 +414,8 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 14,
     padding: "24px 0",
   },
+};
+
+const editInput: React.CSSProperties = {
+  width: "100%", boxSizing: "border-box", padding: "6px 8px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 14,
 };

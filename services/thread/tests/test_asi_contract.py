@@ -163,3 +163,34 @@ async def test_thread_delete_removes_links_and_tells_brain(db):
     with db.connect() as conn:
         assert conn.execute(select(database.thread_links)).first() is None
         assert [r[0] for r in conn.execute(select(database.threads.c.id))] == ["t2"]
+
+
+# ── a person corrects a thread on the web ────────────────────────────
+
+@pytest.mark.asyncio
+async def test_web_edit_corrects_text_people_and_schedules_a_day(db):
+    from models import ThreadEdit
+    _thread(db, 6, "CES 2023")
+    with patch.object(T, "remember_thread") as told:
+        out = await T.edit_thread("t6", ThreadEdit(title="David Zhang at CES", content="David Zhang 明天去 CES",
+                                                   people=["David Zhang"]), None)
+    assert out.title == "David Zhang at CES" and out.content == "David Zhang 明天去 CES"
+    assert out.entities["people"] == ["David Zhang"]
+    assert out.trigger["all_day"] is True and out.trigger["type"] == "once"
+    told.assert_called_once()
+    sched = await hippo_execute(_req("get_schedule", {"date": "tomorrow"}))
+    assert "All day  #6 David Zhang at CES" in sched.message
+
+
+@pytest.mark.asyncio
+async def test_note_with_only_a_day_is_all_day_and_reminded_the_evening_before(db):
+    with patch("services.parser.get_client", side_effect=RuntimeError("no model in tests")):
+        resp = await hippo_execute(_req("add_thread", {"content": "Anna李下周四，也就是12/10号，从北京回到美国"}))
+    assert "(all day)" in resp.message
+    with db.connect() as conn:
+        t = json.loads(conn.execute(select(database.threads.c.trigger)).scalar())
+    event = datetime.fromisoformat(t["event_at"]).astimezone(TZ)
+    assert t["all_day"] and (event.month, event.day, event.hour) == (12, 10, 0) or event.year > 2026
+    if t["fire_at"]:
+        fire = datetime.fromisoformat(t["fire_at"]).astimezone(TZ)
+        assert (fire.date(), fire.hour) == ((event - timedelta(days=1)).date(), 20)

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -48,6 +49,19 @@ _COMMANDS = [
     ("find", "Search notes"),
     ("help", "What Hippo can do"),
 ]
+
+
+def _keep_voice_sample(raw: bytes, ext: str) -> None:
+    """HIPPO_KEEP_VOICE=1 (testing speech recognition): keep a copy of each voice message in
+    data/voice-samples/ (private, never committed). Off by default."""
+    if os.environ.get("HIPPO_KEEP_VOICE") != "1":
+        return
+    try:
+        folder = Path(__file__).resolve().parents[4] / "data" / "voice-samples"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{datetime.now():%Y%m%d-%H%M%S}.{ext}").write_bytes(raw)
+    except OSError as exc:
+        logger.warning("voice sample not kept: %s", exc)
 
 
 class TelegramError(Exception):
@@ -377,6 +391,7 @@ class TelegramChannel:
             raw = self.download_file(voice["file_id"])
             mime = voice.get("mime_type") or "audio/ogg"
             ext = "ogg" if "ogg" in mime else mime.rsplit("/", 1)[-1]
+            _keep_voice_sample(raw, ext)
             return (transcribe_audio_bytes(raw, f"voice.{ext}", mime) or "").strip() or None
         except ai_client.LocalUnavailable:
             raise

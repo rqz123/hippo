@@ -176,7 +176,6 @@ export default function AdminPanel() {
 
   return (
     <div style={{ padding: "1.5rem", maxWidth: 900 }}>
-      <h2 style={{ marginTop: 0 }}>Family & Users</h2>
       {error && <p style={errStyle}>{error}</p>}
       {!overview && !error && <p style={mutedStyle}>Loading…</p>}
 

@@ -251,7 +251,6 @@ export default function GraphPage() {
       `}</style>
       {/* Header */}
       <div style={{ display: "flex", alignItems: "center", gap: "1rem", marginBottom: "1rem" }}>
-        <h2 style={{ margin: 0, fontSize: "1.2rem", color: "#1F2937" }}>Knowledge Graph</h2>
         <button
           onClick={load}
           style={{

@@ -20,11 +20,12 @@ from shared.auth import make_verify_token, TokenPayload
 from database import engine, threads, thread_links
 from models import (
     ParseRequest, ParseResponse, ParsedReminder,
-    ThreadCreate, ThreadOut, ThreadUpdate,
+    ThreadCreate, ThreadOut, ThreadUpdate, ThreadEdit,
 )
-from services.parser import parse_reminder, compute_next_fire, parse_relative, parse_absolute, parse_english
+from services.parser import (parse_reminder, compute_next_fire, parse_relative, parse_absolute, parse_english,
+                             parse_date_only)
 from services import schedule as schedule_view
-from services.brain_notify import forget_threads
+from services.brain_notify import forget_threads, remember_thread
 
 router = APIRouter()
 verify_token = make_verify_token("/api/auth/login")
@@ -237,6 +238,46 @@ async def list_threads_endpoint(
     return result
 
 
+@router.patch("/threads/{thread_id}", response_model=ThreadOut)
+async def edit_thread(thread_id: str, data: ThreadEdit, _: TokenPayload = Depends(verify_token)):
+    """Correct a thread's title, text or people. A note without a time that now names one goes
+    on the schedule, as when it was written. Brain re-reads the new text."""
+    with engine.connect() as conn:
+        row = conn.execute(select(threads).where(threads.c.id == thread_id)).mappings().first()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        values: dict[str, Any] = {"updatedAt": datetime.now(timezone.utc).isoformat()}
+        if data.title is not None:
+            values["title"] = data.title.strip()[:120] or None
+        if data.content is not None:
+            if not data.content.strip():
+                raise HTTPException(status_code=422, detail="The text cannot be empty")
+            values["content"] = data.content.strip()
+            trigger = _parse_trigger_json(row)
+            if (trigger.get("type") or "none") == "none":
+                event_at = note_event_time(values["content"])
+                if event_at:
+                    remind = max(event_at - NOTE_REMIND_BEFORE, datetime.now(timezone.utc) + timedelta(minutes=1))
+                    trigger.update(type="once", fire_at=remind.isoformat(), event_at=event_at.isoformat(),
+                                   ack_status="pending")
+                elif (all_day := note_all_day(values["content"])):
+                    trigger.update(type="once", all_day=True, event_at=all_day[0].isoformat(),
+                                   fire_at=all_day[1].isoformat() if all_day[1] else None, ack_status="pending")
+                values["trigger"] = json.dumps(trigger)
+        if data.people is not None:
+            ents = schedule_view._json(schedule_view._json(row.get("entities"), {}), {}) or {}
+            ents = {"people": [], "places": [], "orgs": [], **(ents if isinstance(ents, dict) else {})}
+            ents["people"] = [p.strip() for p in data.people if p.strip()]
+            values["entities"] = json.dumps(ents)
+        conn.execute(update(threads).where(threads.c.id == thread_id).values(**values))
+        conn.commit()
+        all_rows = conn.execute(select(threads)).mappings().all()
+        all_lnks = conn.execute(select(thread_links)).mappings().all()
+        row = conn.execute(select(threads).where(threads.c.id == thread_id)).mappings().first()
+    remember_thread(dict(row))
+    return _build_thread_out(row, all_rows, all_lnks)
+
+
 @router.delete("/threads/{thread_id}", status_code=204)
 async def delete_thread(thread_id: str, _: TokenPayload = Depends(verify_token)):
     with engine.connect() as conn:
@@ -385,6 +426,28 @@ def note_event_time(content: str, now: Optional[datetime] = None) -> Optional[da
     if not _DAY_WORD.search(content) and at.astimezone(tz).date() != now.astimezone(tz).date():
         return None
     return at
+
+
+ALL_DAY_REMIND_HOUR = 20  # an all-day plan is reminded the evening before, 8 pm (Richard, 2026-12-01)
+
+
+def note_all_day(content: str, now: Optional[datetime] = None) -> Optional[tuple[datetime, Optional[datetime]]]:
+    """A note that names a day but no time ("Anna下周四从北京回来"): (start of that day, reminder time)
+    in UTC. Reminder: the evening before at 8 pm, else 8 am that day, else none (already past)."""
+    tz = pytz.timezone(_DEFAULT_TZ)
+    now = (now or datetime.now(tz)).astimezone(tz)
+    day = parse_date_only(content, now)
+    if day is None or day < now.date():
+        return None
+    start = tz.localize(datetime(day.year, day.month, day.day))
+    eve = day - timedelta(days=1)
+    remind = None
+    for when in (tz.localize(datetime(eve.year, eve.month, eve.day, ALL_DAY_REMIND_HOUR)),
+                 tz.localize(datetime(day.year, day.month, day.day, 8))):
+        if when > now:
+            remind = when
+            break
+    return start.astimezone(timezone.utc), remind.astimezone(timezone.utc) if remind else None
 
 
 def _verify_hippo_key(x_hippo_api_key: str | None = Header(default=None)) -> None:
@@ -660,7 +723,7 @@ async def hippo_execute(req: HippoExecuteRequest):
             if week and at.date() != day:
                 day = at.date()
                 lines.append(f"\n{at:%a %-m/%-d}")
-            line = f"{at:%-I:%M %p}  #{e['shortId']} {e['title']}"
+            line = f"{'All day' if e.get('all_day') else format(at, '%-I:%M %p')}  #{e['shortId']} {e['title']}"
             if e.get("remind_at") and e["remind_at"] != e["at"]:
                 line += f" (remind {datetime.fromisoformat(e['remind_at']).astimezone(tz):%-I:%M %p})"
             if e["recurring"]:
@@ -1035,6 +1098,10 @@ async def hippo_execute(req: HippoExecuteRequest):
             remind_at = max(event_at - NOTE_REMIND_BEFORE, datetime.now(timezone.utc) + timedelta(minutes=1))
             trigger.update(type="once", fire_at=remind_at.astimezone(timezone.utc).isoformat(),
                            event_at=event_at.astimezone(timezone.utc).isoformat())
+        elif (all_day := note_all_day(content)):
+            day_start, remind_at = all_day
+            trigger.update(type="once", all_day=True, event_at=day_start.isoformat(),
+                           fire_at=remind_at.isoformat() if remind_at else None)
         acl = {"tier": "shared", "created_by": uid, "visible_to": []}
         with engine.connect() as conn:
             next_sid = _next_short_id(conn, uid)
@@ -1053,7 +1120,12 @@ async def hippo_execute(req: HippoExecuteRequest):
 
         preview = content[:50] + ("…" if len(content) > 50 else "")
         reply = f"✏️ Thread #{next_sid}: {preview}"
-        if remind_at:
+        if trigger.get("all_day"):
+            day = datetime.fromisoformat(trigger["event_at"]).astimezone(pytz.timezone(_DEFAULT_TZ))
+            reply += f"\n📅 On your schedule: {day:%a %-m/%-d} (all day)."
+            if remind_at:
+                reply += f" I'll remind you {_fmt_local(trigger['fire_at'])}."
+        elif remind_at:
             reply += f"\n⏰ I'll remind you at {_fmt_local(trigger['fire_at'])} (30 min before)."
 
         all_ents = (

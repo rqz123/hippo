@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytz
 from croniter import croniter
@@ -366,3 +366,64 @@ async def parse_reminder(input_text: str, timezone_name: str) -> dict:
         "rawInterpretation": result["rawInterpretation"],
         "nextFireAt": next_fire,
     }
+
+
+# ── A date without a time ("下周四", "12月10号", "12/10", "next Friday", "Dec 10") ─────────────
+
+_CN_NUMS = "零一二两三四五六七八九十"
+_D_MD_CN = re.compile(rf"(?P<m>\d{{1,2}}|[{_CN_NUMS}]{{1,3}})\s*月\s*(?P<d>\d{{1,2}}|[{_CN_NUMS}]{{1,3}})\s*[日号號]")
+_D_MD_NUM = re.compile(r"(?<![\d/])(?P<m>1[0-2]|0?[1-9])/(?P<d>3[01]|[12]\d|0?[1-9])(?![\d/])")
+_D_WEEKDAY_CN = re.compile(r"(?P<next>下个?|这个?|本)?(?:周|星期|礼拜)(?P<wd>[一二三四五六日天1-7])")
+_D_DAY_CN = re.compile(r"大后天|后天|明天|明早|明晚|今天|今晚")
+_D_DAY_EN = re.compile(r"\b(?P<d>today|tonight|tomorrow|the day after tomorrow)\b", re.IGNORECASE)
+
+
+def parse_date_only(text: str, now: datetime) -> date | None:
+    """The day a message talks about, by rules; an explicit date wins over a weekday ("下周四，也就是
+    12/10号" = Dec 10). A month/day already past this year means next year. None: no day named."""
+    today = now.date()
+
+    def upcoming(month: int, day: int) -> date | None:
+        try:
+            d = date(today.year, month, day)
+            return d if d >= today else date(today.year + 1, month, day)
+        except ValueError:
+            return None
+
+    m = _D_MD_CN.search(text)
+    if m:
+        mo, dd = _cn_number(m.group("m")), _cn_number(m.group("d"))
+        if mo and dd:
+            found = upcoming(int(mo), int(dd))
+            if found:
+                return found
+    m = _D_MD_NUM.search(text) or None
+    if m:
+        found = upcoming(int(m.group("m")), int(m.group("d")))
+        if found:
+            return found
+    m = _EN_DATE.search(text)
+    if m:
+        found = upcoming(_EN_MONTHS.index(m.group("mon").lower()[:3]) + 1, int(m.group("dd")))
+        if found:
+            return found
+    m = _D_WEEKDAY_CN.search(text)
+    if m:
+        wd = _WEEKDAY[m.group("wd")]
+        if (m.group("next") or "").startswith("下"):
+            return today + timedelta(days=7 - today.weekday() + wd)
+        return today + timedelta(days=(wd - today.weekday()) % 7)
+    m = _EN_WEEKDAY.search(text)
+    if m:
+        wd = _EN_DAYS.index(m.group("wd").lower())
+        ahead = (wd - today.weekday()) % 7
+        if (m.group("next") or "").strip().lower() == "next" and ahead == 0:
+            ahead = 7
+        return today + timedelta(days=ahead)
+    m = _D_DAY_CN.search(text)
+    if m:
+        return today + timedelta(days=_DAY[m.group(0)])
+    m = _D_DAY_EN.search(text)
+    if m:
+        return today + timedelta(days={"today": 0, "tonight": 0, "tomorrow": 1}.get(m.group("d").lower(), 2))
+    return None

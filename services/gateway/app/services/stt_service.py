@@ -4,7 +4,9 @@ local = the recognizer Earshot has loaded (POST {EARSHOT_URL}/v1/audio/transcrip
 cloud = OpenAI. No silent fallback: ai_client.LocalUnavailable when local does not answer.
 """
 
+import json
 import logging
+import os
 
 from fastapi import HTTPException, status
 import httpx
@@ -39,6 +41,60 @@ def _transcribe_local(audio_bytes: bytes, filename: str, content_type: str) -> s
     raise ai_client.LocalUnavailable(problem)
 
 
+FIX_MODEL = os.environ.get("VOICE_FIX_MODEL", "gpt-5.6-terra")
+_FIX_SYSTEM = """You correct the speech recognition of a family member's voice message to Hippo, a family
+assistant. The speaker mixes Chinese and English. {how}
+People Hippo knows: {names}.
+Keep the wording, language mix and meaning; do not translate, summarize or add. If unsure, {unsure}.
+Answer JSON: {{"text": "<the message>"}}"""
+_ONE = ("The recognizer writes English words and names as Chinese characters that sound alike, or drops "
+        "them. Fix only those recognition errors.", "leave it")
+_TWO = ("Two different recognizers heard the same audio; each makes different mistakes (English words and "
+        "names written as Chinese sound-alikes, Chinese surnames written as English words, dropped words). "
+        "Compare them and write what was most likely said.", "prefer A")
+_KNOWN_NAMES = "known_names"  # gateway_state: one name per line, e.g. "Anna李 (Anna Li, the speaker's wife)"
+
+
+def known_names(session=None) -> list[str]:
+    """Names for the voice fix: the family members, then the list set in Settings."""
+    from app.db.session import new_session
+    from app.models.account import HippoUser
+    from app.repositories import chat_repository as chats
+    from sqlmodel import select
+    with (session or new_session()) as s:
+        users = [u.display_name for u in s.exec(select(HippoUser)).all() if u.display_name]
+        listed = [n.strip() for n in (chats.get_state(s, _KNOWN_NAMES) or "").splitlines() if n.strip()]
+    return list(dict.fromkeys(users + listed))
+
+
+def fix_text(text: str, second: str | None = None) -> str:
+    """The recognized text corrected by the cloud model, compared with a second recognizer's text
+    when there is one; the text unchanged on any problem."""
+    s = get_settings()
+    if not text.strip() or not s.openai_api_key:
+        return text
+    try:
+        from openai import OpenAI
+        names = ", ".join(known_names()) or "(none)"
+        resp = OpenAI(api_key=s.openai_api_key, timeout=20, max_retries=0).chat.completions.create(
+            model=FIX_MODEL, response_format={"type": "json_object"}, max_completion_tokens=2000,
+            reasoning_effort="low",
+            messages=[{"role": "system", "content": _FIX_SYSTEM.format(
+                          names=names, how=(_TWO if second else _ONE)[0], unsure=(_TWO if second else _ONE)[1])},
+                      {"role": "user", "content": json.dumps({"A": text, "B": second}, ensure_ascii=False)
+                       if second else text}])
+        fixed = str(json.loads(resp.choices[0].message.content or "{}").get("text") or "").strip()
+    except Exception as exc:
+        logger.warning("voice fix failed, keeping the recognized text: %s", exc)
+        return text
+    if not fixed or not 0.5 <= len(fixed) / max(1, len(text)) <= 2.0:  # rewrote it: not a fix
+        logger.info("voice fix not taken (%d -> %d chars)", len(text), len(fixed))
+        return text
+    if fixed != text:
+        logger.info("voice fixed by %s: %d -> %d chars", FIX_MODEL, len(text), len(fixed))
+    return fixed
+
+
 def transcribe_audio_bytes(audio_bytes: bytes, filename: str, content_type: str) -> str:
     settings = get_settings()
     provider = settings.stt_provider.lower()
@@ -54,7 +110,13 @@ def transcribe_audio_bytes(audio_bytes: bytes, filename: str, content_type: str)
 
     from app.services import ai_client
     if ai_client.mode("stt") == "local":
-        return _transcribe_local(audio_bytes, filename, content_type)
+        text = _transcribe_local(audio_bytes, filename, content_type)
+        if ai_client.mode("voice_fix") != "cloud":
+            return text
+        from app.services import second_recognizer
+        second = second_recognizer.transcribe(audio_bytes)
+        logger.info("second recognizer: %s", f"{len(second)} chars" if second else "none")
+        return fix_text(text, second)
 
     if provider == "openai":
         api_key = settings.stt_openai_api_key or settings.openai_api_key

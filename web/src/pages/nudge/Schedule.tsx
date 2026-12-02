@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import type { ScheduleEntry, Thread } from "../../lib/types/nudge";
 import { dismissThread, snoozeThread } from "../../lib/api/nudge";
 
@@ -88,7 +87,6 @@ export function ScheduleView({ entries, untimed, onRefresh }: {
       <section>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
           <h3 style={{ margin: 0, fontSize: 15 }}>Next 7 days</h3>
-          <Link to="/nudge/add" style={{ fontSize: 13, color: "#6366f1" }}>+ Add to Schedule</Link>
         </div>
         {days.size === 0 && (
           <p style={{ color: "#94a3b8", fontSize: 14 }}>

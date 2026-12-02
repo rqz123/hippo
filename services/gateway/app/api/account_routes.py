@@ -345,6 +345,26 @@ def _ai_overview(session: Session) -> dict:
             "earshot_devices": devices}
 
 
+class KnownNames(BaseModel):
+    names: list[str]
+
+
+@hippo_router.get("/known-names")
+def get_known_names(session: Session = Depends(get_session)):
+    """Names the voice fix should know (besides the family members)."""
+    from app.repositories import chat_repository as chats
+    raw = chats.get_state(session, "known_names") or ""
+    return {"names": [n for n in raw.splitlines() if n.strip()]}
+
+
+@hippo_router.put("/known-names")
+def put_known_names(body: KnownNames, session: Session = Depends(get_session)):
+    from app.repositories import chat_repository as chats
+    names = [n.strip()[:80] for n in body.names if n.strip()][:200]
+    chats.set_state(session, "known_names", "\n".join(names))
+    return {"names": names}
+
+
 @hippo_router.get("/ai-settings")
 def get_ai_settings(session: Session = Depends(get_session)):
     return _ai_overview(session)

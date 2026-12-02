@@ -50,7 +50,6 @@ export default function Dashboard() {
   return (
     <div style={{ padding: "1.5rem", maxWidth: 1100 }}>
       <div style={{ display: "flex", alignItems: "center", gap: "1rem", marginBottom: "1rem", flexWrap: "wrap" }}>
-        <h2 style={{ margin: 0 }}>Dashboard</h2>
         {familyName && <span style={chip}>{familyName}</span>}
       </div>
 

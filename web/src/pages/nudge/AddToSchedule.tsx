@@ -1,4 +1,4 @@
-import { useReducer, useState } from "react";
+import React, { useReducer, useState } from "react";
 import { NudgeInput } from "./NudgeInput";
 import { ParsePreview } from "./ParsePreview";
 import { parseReminder, addToSchedule } from "../../lib/api/nudge";
@@ -42,7 +42,7 @@ const REMIND_OPTIONS = [
 ];
 
 /** Add a time to the schedule. It is saved as a thread with a trigger: Brain reminds at that time. */
-export default function AddToSchedule() {
+export default function AddToSchedule({ onSaved, onClose }: { onSaved?: () => void; onClose?: () => void }) {
   const [state, dispatch] = useReducer(reducer, { phase: "idle", parseResult: null, lastSaved: null, error: null });
   const { users, userId, setUserId, user } = useSelectedUser({ allowAll: false });
   const [remindBefore, setRemindBefore] = useState(30);
@@ -60,14 +60,18 @@ export default function AddToSchedule() {
     try {
       const saved = await addToSchedule(data, userId || null, data.cronExpression ? 0 : remindBefore);
       dispatch({ type: "SAVE_SUCCESS", payload: saved });
+      onSaved?.();
     } catch (e) { dispatch({ type: "PARSE_ERROR", payload: String(e) }); }
   }
 
   return (
-    <div style={{ padding: "1.5rem" }}>
-      <div style={{ maxWidth: 560, display: "flex", flexDirection: "column", gap: 20 }}>
+    <div style={panel}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <div>
-          <h2 style={{ margin: 0 }}>Add to Schedule</h2>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h3 style={{ margin: 0, fontSize: 16 }}>New on the schedule</h3>
+            {onClose && <button onClick={onClose} style={closeBtn}>×</button>}
+          </div>
           <p style={{ margin: "4px 0 0", color: "#6b7280", fontSize: 14 }}>
             Write what is happening and when; Hippo reminds you
             {user && <span style={{ marginLeft: 8, color: "#6366f1" }}>· alerts → {userLabel(user)}</span>}
@@ -112,3 +116,10 @@ export default function AddToSchedule() {
     </div>
   );
 }
+
+export const panel: React.CSSProperties = {
+  border: "1px solid #c7d2fe", background: "#f8faff", borderRadius: 10, padding: "14px 16px", marginBottom: "1.25rem",
+};
+export const closeBtn: React.CSSProperties = {
+  background: "none", border: "none", cursor: "pointer", fontSize: 20, color: "#94a3b8", lineHeight: 1,
+};

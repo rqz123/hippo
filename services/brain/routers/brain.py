@@ -283,7 +283,7 @@ def init_persona(body: dict, x_hippo_key: str = Header(alias="X-Hippo-API-Key", 
     persona_id = f"{family_id}:{user_id}"
     now = datetime.now(timezone.utc).isoformat()
 
-    # Kelly gets implicit_ack enabled; everyone else defaults to False (Patch E)
+    # implicit_ack only when the caller asks for it; everyone else defaults to False (Patch E)
     display_name = body.get("display_name")
     implicit_ack = body.get("implicit_ack_enabled", False)
 

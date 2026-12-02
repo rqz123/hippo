@@ -80,6 +80,11 @@ export function createThread(content: string, userId: string, tags?: string[]): 
   });
 }
 
+/** Correct a thread (title, text, people). Brain re-reads it; a day or time in the text puts it on the schedule. */
+export function editThread(id: string, edit: { title?: string; content?: string; people?: string[] }): Promise<Thread> {
+  return request<Thread>(`/api/thread/threads/${id}`, { method: "PATCH", body: JSON.stringify(edit) });
+}
+
 export function deleteThread(id: string): Promise<void> {
   return request<void>(`/api/thread/threads/${id}`, { method: "DELETE" });
 }

@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { getSchedule, listThreads } from "../../lib/api/nudge";
 import { UserPicker, useSelectedUser } from "./UserPicker";
 import { ScheduleView } from "./Schedule";
 import { ThreadList } from "./ThreadList";
 import { TodayTriggers } from "./TodayTriggers";
+import AddToSchedule from "./AddToSchedule";
+import AddThread from "./AddThread";
 import type { ScheduleEntry, Thread } from "../../lib/types/nudge";
 
 // There is no Reminder object: a reminder is a thread with a time (trigger), and the schedule
@@ -15,6 +17,7 @@ export default function NudgeDashboard() {
   const [allEntries, setEntries] = useState<ScheduleEntry[]>([]);
   const [allThreads, setThreads] = useState<Thread[]>([]);
   const [loading, setLoading] = useState(true);
+  const [adding, setAdding] = useState<"schedule" | "thread" | null>(null);
   const { users, userId, setUserId } = useSelectedUser({ allowAll: true });
 
   function load() {
@@ -55,8 +58,15 @@ export default function NudgeDashboard() {
             <h2 style={{ margin: 0 }}>Threads</h2>
             <p style={{ margin: "4px 0 0", color: "#6b7280", fontSize: 14 }}>Your schedule and notes</p>
           </div>
-          <UserPicker users={users} value={userId} onChange={setUserId} allowAll />
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <button onClick={() => setAdding(adding === "schedule" ? null : "schedule")} style={addBtn(adding === "schedule")}>+ Schedule</button>
+            <button onClick={() => setAdding(adding === "thread" ? null : "thread")} style={addBtn(adding === "thread")}>+ Thread</button>
+            <UserPicker users={users} value={userId} onChange={setUserId} allowAll />
+          </div>
         </div>
+
+        {adding === "schedule" && <AddToSchedule onSaved={() => void load()} onClose={() => setAdding(null)} />}
+        {adding === "thread" && <AddThread onSaved={() => void load()} onClose={() => setAdding(null)} />}
 
         {/* Tabs */}
         <div style={{ display: "flex", gap: 4, marginBottom: "1.5rem", borderBottom: "1px solid #e5e7eb", paddingBottom: 0 }}>
@@ -94,4 +104,11 @@ export default function NudgeDashboard() {
       </div>
     </div>
   );
+}
+
+function addBtn(active: boolean): React.CSSProperties {
+  return {
+    padding: "5px 12px", borderRadius: 6, fontSize: 13, fontWeight: 600, cursor: "pointer",
+    border: "1px solid #6366f1", background: active ? "#6366f1" : "white", color: active ? "white" : "#4f46e5",
+  };
 }

@@ -67,6 +67,7 @@ def entries(rows, start: datetime, end: datetime, tz_name: str) -> list[dict]:
             "people": ents.get("people") or [] if isinstance(ents, dict) else [],
             "triggerSource": r.get("triggerSource"), "familyId": r.get("familyId"),
             "ack_status": t.get("ack_status") or "pending", "recurring": t.get("type") == "recurring",
+            "all_day": bool(t.get("all_day")),
             "cron": t.get("cron"),
         }
         if t.get("type") == "once":

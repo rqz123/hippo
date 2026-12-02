@@ -337,6 +337,12 @@ export type AIOverview = {
   earshot_devices: Record<string, EarshotState | null>;
 };
 
+/** Names the voice fix should know (the family members are added automatically). */
+export const knownNames = {
+  get: () => hippoRequest<{ names: string[] }>("/known-names"),
+  set: (names: string[]) => hippoRequest<{ names: string[] }>("/known-names", json("PUT", { names })),
+};
+
 export const aiSettings = {
   get: () => hippoRequest<AIOverview>("/ai-settings"),
   set: (feature: string, mode: AIMode) => hippoRequest<AIOverview>("/ai-settings", json("PUT", { feature, mode })),

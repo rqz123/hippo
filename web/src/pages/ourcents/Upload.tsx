@@ -62,7 +62,6 @@ export default function Upload() {
 
   return (
     <div style={{ padding: "1.5rem", maxWidth: 760 }}>
-      <h2 style={{ marginTop: 0 }}>Upload Receipts</h2>
       <p style={{ color: "#64748b", fontSize: "0.9rem", marginTop: 0 }}>
         Select as many receipt photos as you like (JPG, PNG, WEBP, iPhone HEIC). They are stored right away;
         Hippo reads them one by one on this device and puts each one in <a href="/ourcents/receipts" style={{ color: "#4f46e5" }}>Receipts</a> for you to confirm.
